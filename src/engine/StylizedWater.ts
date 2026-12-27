@@ -101,16 +101,17 @@ export class StylizedWater {
           float shoreFoam = (1.0 - smoothstep(0.0, 0.90, vDepth)) * smoothstep(0.30, 0.68, shoreWave + (0.48 - vDepth));
           col = mix(col, vec3(0.96, 0.99, 1.0), clamp(shoreFoam, 0.0, 1.0));
 
-          // Crisp sunlit specular sparkles (gently trigger UnrealBloom!)
-          vec3 N = normalize(vec3((r1 - 0.5) * 0.32, 1.0, (r2 - 0.5) * 0.32));
+          // Crisp sunlit specular sparkles (delicate glints without blowing out into a white blotch)
+          vec3 N = normalize(vec3((r1 - 0.5) * 0.36, 1.0, (r2 - 0.5) * 0.36));
           vec3 V = normalize(cameraPosition - vWorldPos);
           vec3 H = normalize(normalize(uSunDir) + V);
-          float spec = pow(max(dot(N, H), 0.0), 80.0);
-          col += uSunColor * smoothstep(0.18, 0.58, spec) * 1.15;
+          float spec = pow(max(dot(N, H), 0.0), 160.0);
+          float sparkleNoise = smoothstep(0.54, 0.82, noise(vWorldPos.xz * 1.45 + vec2(uTime * 0.4, -uTime * 0.7)));
+          col += uSunColor * smoothstep(0.22, 0.65, spec) * (0.28 + 0.42 * sparkleNoise);
 
           // Luminous sky Fresnel reflection
-          float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-          col = mix(col, mix(uFogNearColor, vec3(0.74, 0.94, 1.0), 0.55), fresnel * 0.40);
+          float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.4);
+          col = mix(col, mix(uFogNearColor, vec3(0.68, 0.90, 0.99), 0.55), fresnel * 0.28);
 
           col = applyGenshinFog(col, vWorldPos, cameraPosition, uSunDir);
 
@@ -219,9 +220,9 @@ export class StylizedWater {
     });
 
     const falls = [
-      { x: 40.5, z: -2.0, width: 5.2, height: 16.5, rotY: -Math.PI * 0.52 },
-      { x: 45.0, z: -26.0, width: 4.2, height: 18.5, rotY: -Math.PI * 0.45 },
-      { x: 38.0, z: 18.0, width: 3.6, height: 12.8, rotY: -Math.PI * 0.58 },
+      { x: 39.4, z: -2.0, width: 5.2, height: 15.8, rotY: -Math.PI * 0.52 },
+      { x: 44.5, z: -26.0, width: 4.2, height: 17.5, rotY: -Math.PI * 0.45 },
+      { x: 37.6, z: 18.0, width: 3.8, height: 12.4, rotY: -Math.PI * 0.58 },
     ];
 
     for (const f of falls) {
@@ -238,11 +239,19 @@ export class StylizedWater {
       mesh.rotation.y = f.rotY;
       this.waterfallGroup.add(mesh);
 
-      const splashGeo = new THREE.PlaneGeometry(f.width * 2.4, f.width * 2.4);
+      // Horizontal water-surface foam ring
+      const splashGeo = new THREE.PlaneGeometry(f.width * 3.0, f.width * 3.0);
       splashGeo.rotateX(-Math.PI / 2);
       const splash = new THREE.Mesh(splashGeo, mistMat);
-      splash.position.set(f.x - 1.4, WATER_LEVEL + 0.16, f.z);
+      splash.position.set(f.x - 1.6, WATER_LEVEL + 0.16, f.z);
       this.waterfallGroup.add(splash);
+
+      // Rising soft vertical spray mist plume at the plunge base
+      const plumeGeo = new THREE.PlaneGeometry(f.width * 2.3, f.width * 1.35);
+      const plume = new THREE.Mesh(plumeGeo, mistMat);
+      plume.position.set(f.x - 1.4, WATER_LEVEL + f.width * 0.45, f.z);
+      plume.rotation.y = f.rotY;
+      this.waterfallGroup.add(plume);
     }
 
     scene.add(this.waterfallGroup);

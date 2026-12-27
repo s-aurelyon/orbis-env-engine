@@ -51,16 +51,16 @@ export interface WorldSaveData {
  * and showcasing every sculpted landmark (Archway, Turquoise River & Waterfalls, Organic Canopies).
  */
 const CAMERA_BOOKMARKS: Record<CameraBookmarkId, { pos: THREE.Vector3; target: THREE.Vector3 }> = {
-  // Hero Vista: mirrors concept_sunlit_highlands.jpg — left Emerald Oak + Ancient Rune Archway
+  // Hero Vista: mirrors concept_sunlit_highlands.jpg — left Emerald Oak + 3/4 Ancient Rune Archway
   // overlooking the sunlit meadow, winding Turquoise River, bridge, terraced waterfalls, and distant peaks!
   vista: {
-    pos: new THREE.Vector3(-34.5, 18.8, 41.5),
-    target: new THREE.Vector3(8.0, 9.2, -6.0),
+    pos: new THREE.Vector3(-34.0, 19.6, 40.5),
+    target: new THREE.Vector3(6.0, 10.5, -10.0),
   },
   // Close-up architectural hero shot of the Ancient Wind-Temple Rune Archway & draping ivy vines
   archway: {
-    pos: new THREE.Vector3(-29.5, 14.6, 35.5),
-    target: new THREE.Vector3(-18.5, 13.8, 22.0),
+    pos: new THREE.Vector3(-30.5, 16.0, 35.5),
+    target: new THREE.Vector3(-19.5, 14.5, 22.5),
   },
   // Midground river valley view framing the Arched Footbridge & 3 Stratified Cliff Waterfalls
   waterfall: {
@@ -112,6 +112,7 @@ export class EnvironmentEngine {
   private frameCounter = 0;
   private fpsAccum = 0;
   private currentFps = 60;
+  private paused = false;
   private onStats?: (stats: EngineStats) => void;
 
   constructor(private canvas: HTMLCanvasElement) {
@@ -235,8 +236,8 @@ export class EnvironmentEngine {
     // Calibrated Genshin Bloom + Radial Volumetric God-Rays + Anime Filmic Grading Pipeline
     this.post = new GenshinPostPipeline(this.renderer, this.scene, this.camera, {
       bloomStrength: this.atmosphere.settings.bloomStrength,
-      bloomRadius: 0.52,
-      bloomThreshold: 0.86,
+      bloomRadius: 0.48,
+      bloomThreshold: 0.94,
       godRayStrength: this.atmosphere.settings.godRayStrength,
       sunColor: this.atmosphere.settings.sunColor,
       msaaSamples: this.isSoftwareRenderer ? 0 : 2,
@@ -450,7 +451,29 @@ export class EnvironmentEngine {
     }
   }
 
+  public setPaused(paused: boolean): void {
+    const wasPaused = this.paused;
+    this.paused = paused;
+    if (wasPaused && !paused) {
+      this.clock.getDelta();
+      requestAnimationFrame(this.animate);
+    }
+  }
+
+  public renderSingleFrame(dt = 0.016): void {
+    this.shared.uTime.value += dt;
+    this.controls.update();
+    this.atmosphere.update(dt, this.camera.position);
+    this.atmosphere.syncShadowUniforms();
+    this.post.updateSunScreenPos(this.camera, this.shared.uSunDir.value);
+    this.post.render(dt);
+    if (this.shared.uShadowEnabled.value < 0.5 && this.atmosphere.sunLight.shadow.map) {
+      this.atmosphere.syncShadowUniforms();
+    }
+  }
+
   private animate = (): void => {
+    if (this.paused) return;
     const frameStart = performance.now();
     const dt = Math.min(this.clock.getDelta(), 0.05);
     this.shared.uTime.value += dt;

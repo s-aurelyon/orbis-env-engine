@@ -233,12 +233,16 @@ export class StylizedTreeSystem {
           float rawShadow = sampleGenshinShadow(vWorldPos + crownN * 0.65, crownN);
           float softShadow = mix(0.55, 1.0, rawShadow);
 
-          vec3 col = applyGenshinLighting(albedo, crownN, V, softShadow, canopyAo, 0.0, 0.34);
+          vec3 col = applyGenshinLighting(albedo, crownN, V, softShadow, canopyAo, 0.0, 0.26);
 
           // Sun-through-leaves subsurface scattering glow when backlit or on outer sunlit crowns
-          float backlit = pow(max(dot(-V, L), 0.0), 2.6) * (0.35 + 0.65 * vSunWeight);
-          float crownSun = smoothstep(0.45, 0.95, dot(crownN, L) * 0.5 + 0.5) * vSunWeight;
-          col += albedo * uSunColor * (backlit * 0.42 + crownSun * 0.16);
+          float backlit = pow(max(dot(-V, L), 0.0), 2.8) * (0.30 + 0.70 * vSunWeight);
+          float crownSun = smoothstep(0.48, 0.95, dot(crownN, L) * 0.5 + 0.5) * vSunWeight;
+          col += albedo * uSunColor * (backlit * 0.24 + crownSun * 0.09);
+
+          // Soft painterly shoulder rolloff prevents pastel blossoms & sunlit crowns from clipping to white
+          vec3 over = max(col - vec3(0.78), vec3(0.0));
+          col = col - over + over / (vec3(1.0) + over * 1.6);
 
           col = applyGenshinFog(col, vWorldPos, cameraPosition, uSunDir);
           gl_FragColor = vec4(col, 1.0);

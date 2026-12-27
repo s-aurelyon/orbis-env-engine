@@ -892,8 +892,8 @@ export class SculptedArchwayAndRuins {
 
     const root = new THREE.Group();
     root.position.set(x, baseH - 0.12, z);
-    // Orient archway so looking through it frames the turquoise river valley & mountains!
-    root.rotation.y = Math.PI * 0.24;
+    // Orient archway so looking through it from the vista frames the turquoise river valley & mountains at a heroic 3/4 angle!
+    root.rotation.y = -Math.PI * 0.22;
 
     const stoneParts: THREE.BufferGeometry[] = [];
     const runeParts: THREE.BufferGeometry[] = [];

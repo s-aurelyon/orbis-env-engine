@@ -787,28 +787,27 @@ export class StratifiedCliffsAndRocks {
     grassCapMaterial: THREE.Material
   ): void {
     const easternCliffs: CliffPlacement[] = [
-      // --- South Waterfall (38.0, 18.0) flanking bastions ---
-      { x: 40.5, z: 26.5, width: 13.5, height: 12.8, depth: 12.0, rotY: 0.25, seed: 4101, baseOffset: -0.6 },
-      { x: 39.8, z: 10.2, width: 12.5, height: 14.2, depth: 11.2, rotY: -0.18, seed: 4102, baseOffset: -0.6 },
+      // --- South Waterfall (38.0, 18.0) broad terraced canyon walls ---
+      { x: 43.5, z: 27.5, width: 22.0, height: 11.5, depth: 18.0, rotY: 0.25, seed: 4101, baseOffset: -1.0 },
+      { x: 42.5, z: 9.5, width: 20.0, height: 12.2, depth: 16.0, rotY: -0.18, seed: 4102, baseOffset: -1.0 },
       // Recessed rock headwall behind South Waterfall curtain
-      { x: 47.5, z: 18.2, width: 12.0, height: 14.8, depth: 11.5, rotY: 0.08, seed: 4103, baseOffset: -0.8 },
+      { x: 50.5, z: 18.2, width: 21.0, height: 13.8, depth: 17.0, rotY: 0.08, seed: 4103, baseOffset: -1.2 },
 
-      // --- Main Center Waterfall (40.5, -2.0) grand terraced flanking cliffs ---
-      { x: 43.2, z: 4.8, width: 11.5, height: 15.8, depth: 8.8, rotY: 0.32, seed: 4104, baseOffset: -0.6 },
-      { x: 43.8, z: -10.5, width: 14.0, height: 17.6, depth: 11.5, rotY: -0.22, seed: 4105, baseOffset: -0.7 },
+      // --- Main Center Waterfall (40.5, -2.0) grand terraced flanking mesas ---
+      { x: 47.2, z: 8.2, width: 16.0, height: 12.8, depth: 13.0, rotY: 0.28, seed: 4104, baseOffset: -1.2 },
+      { x: 47.5, z: -12.5, width: 20.0, height: 14.2, depth: 16.0, rotY: -0.22, seed: 4105, baseOffset: -1.4 },
       // Recessed headwall notch directly behind Main Waterfall
-      { x: 50.5, z: -2.0, width: 12.5, height: 16.5, depth: 13.0, rotY: 0.14, seed: 4106, baseOffset: -1.0 },
+      { x: 54.5, z: -2.0, width: 21.0, height: 15.0, depth: 17.5, rotY: 0.14, seed: 4106, baseOffset: -1.6 },
 
       // --- North Waterfall (45.0, -26.0) dramatic upper canyon flanks ---
-      { x: 46.8, z: -18.5, width: 12.5, height: 18.8, depth: 10.2, rotY: 0.42, seed: 4107, baseOffset: -0.7 },
-      { x: 48.5, z: -34.5, width: 15.0, height: 21.0, depth: 13.0, rotY: -0.35, seed: 4108, baseOffset: -0.8 },
+      { x: 50.0, z: -19.2, width: 19.0, height: 15.2, depth: 15.5, rotY: 0.42, seed: 4107, baseOffset: -1.4 },
+      { x: 52.5, z: -36.5, width: 23.0, height: 16.5, depth: 18.0, rotY: -0.35, seed: 4108, baseOffset: -1.6 },
       // Recessed headwall behind North Waterfall
-      { x: 54.5, z: -26.0, width: 13.0, height: 19.5, depth: 12.0, rotY: 0.11, seed: 4109, baseOffset: -1.0 },
+      { x: 58.5, z: -26.5, width: 22.0, height: 16.8, depth: 17.5, rotY: 0.11, seed: 4109, baseOffset: -1.8 },
 
-      // --- Second-tier high eastern plateau walls (iconic stepped double-cliff skyline!) ---
-      { x: 56.5, z: 12.5, width: 17.5, height: 22.5, depth: 18.0, rotY: 0.18, seed: 4110, baseOffset: -1.5 },
-      { x: 58.0, z: -8.5, width: 18.5, height: 25.0, depth: 19.5, rotY: -0.14, seed: 4111, baseOffset: -1.6 },
-      { x: 53.5, z: 34.0, width: 16.0, height: 17.0, depth: 15.0, rotY: 0.55, seed: 4112, baseOffset: -1.0 },
+      // --- Stepped upper eastern plateau shelf (frames right edge with open sky above!) ---
+      { x: 65.0, z: 12.0, width: 27.0, height: 15.8, depth: 24.0, rotY: 0.18, seed: 4110, baseOffset: -2.8 },
+      { x: 67.0, z: -10.0, width: 29.0, height: 17.2, depth: 25.0, rotY: -0.14, seed: 4111, baseOffset: -3.0 },
     ];
 
     for (const spec of easternCliffs) {
@@ -817,9 +816,9 @@ export class StratifiedCliffsAndRocks {
   }
 
   /**
-   * Builds sculpted canyon walls along the northern valley gorge and midground cliff
-   * promontory (matching the verdant stepped rock bluff visible beyond the archway in
-   * `concept_sunlit_highlands.jpg`).
+   * Builds sculpted midground bluff ledges framing the outer edges of the valley while
+   * keeping the central sightline wide open for the winding turquoise river, sunlit hills,
+   * and distant alpine mountain peaks (matching `concept_sunlit_highlands.jpg`).
    */
   private buildNorthernValleyCanyonWalls(
     terrain: TerrainSystem,
@@ -827,19 +826,12 @@ export class StratifiedCliffsAndRocks {
     grassCapMaterial: THREE.Material
   ): void {
     const northernCliffs: CliffPlacement[] = [
-      // Midground green-topped cliff bluff on the far western valley wall (visible through the archway!)
-      { x: -19.5, z: -16.5, width: 14.0, height: 11.8, depth: 11.0, rotY: 0.52, seed: 5201, baseOffset: -0.8 },
-      { x: -33.5, z: -24.0, width: 16.5, height: 15.2, depth: 13.5, rotY: 0.28, seed: 5202, baseOffset: -1.0 },
+      // Midground green-topped cliff bluff on the far western valley wall (visible beyond the archway!)
+      { x: -29.0, z: -18.5, width: 22.0, height: 10.2, depth: 17.0, rotY: 0.48, seed: 5201, baseOffset: -1.2 },
+      { x: -46.0, z: -28.0, width: 26.0, height: 13.5, depth: 20.0, rotY: 0.25, seed: 5202, baseOffset: -1.4 },
 
-      // Northern gorge western canyon walls
-      { x: -16.0, z: -43.5, width: 19.0, height: 19.5, depth: 15.0, rotY: 0.15, seed: 5203, baseOffset: -1.2 },
-      { x: -36.0, z: -46.0, width: 21.0, height: 22.0, depth: 16.5, rotY: -0.32, seed: 5204, baseOffset: -1.4 },
-      { x: -2.0, z: -55.0, width: 18.5, height: 21.5, depth: 14.5, rotY: 0.44, seed: 5205, baseOffset: -1.5 },
-
-      // Northern gorge eastern canyon buttresses linking to the waterfall rim
-      { x: 34.5, z: -44.5, width: 17.5, height: 20.5, depth: 14.0, rotY: -0.45, seed: 5206, baseOffset: -1.2 },
-      { x: 46.5, z: -52.5, width: 20.0, height: 24.5, depth: 16.5, rotY: -0.18, seed: 5207, baseOffset: -1.5 },
-      { x: 18.0, z: -63.0, width: 22.0, height: 26.0, depth: 16.0, rotY: 0.22, seed: 5208, baseOffset: -1.8 },
+      // Far-eastern canyon ridge shoulder framing the right horizon without blocking the central alpine peak
+      { x: 48.0, z: -49.0, width: 26.0, height: 17.5, depth: 21.0, rotY: -0.24, seed: 5207, baseOffset: -1.8 },
     ];
 
     for (const spec of northernCliffs) {

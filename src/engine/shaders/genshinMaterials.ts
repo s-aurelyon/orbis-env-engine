@@ -287,10 +287,11 @@ export function createGenshinAssetMaterials(
       void main() {
         vec3 N = normalize(vWorldNormal);
         vec3 V = normalize(cameraPosition - vWorldPos);
-        vec3 albedo = texture2D(uBarkMap, vUv * 1.3).rgb * vec3(1.16, 1.05, 0.90);
+        vec3 barkTex = texture2D(uBarkMap, vUv * 1.3).rgb;
+        vec3 albedo = mix(vec3(0.48, 0.35, 0.24), barkTex * vec3(1.48, 1.28, 1.04), 0.70);
 
         float shadowFactor = sampleGenshinShadow(vWorldPos, N);
-        vec3 lit = applyGenshinLighting(albedo, N, V, shadowFactor, vColor.g, 0.08, 0.18);
+        vec3 lit = applyGenshinLighting(albedo, N, V, shadowFactor, vColor.g, 0.08, 0.22);
         lit = applyGenshinFog(lit, vWorldPos, cameraPosition, uSunDir);
 
         gl_FragColor = vec4(lit, 1.0);

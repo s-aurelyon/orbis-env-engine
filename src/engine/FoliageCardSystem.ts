@@ -219,35 +219,35 @@ export class FoliageCardSystem {
       const y = this.terrain.getHeightAt(wx, wz);
       if (y < WATER_LEVEL + 0.6 || y > 20.0) continue;
       if (this.terrain.getNormalAt(wx, wz).y < 0.78) continue;
-      if (this.terrain.getPathWeightAt(wx, wz) > 0.36 && rng() < 0.85) continue;
+      if (this.terrain.getPathWeightAt(wx, wz) > 0.22) continue;
 
       const roll = rng();
       let col = 0;
       let row = 0;
       let scale = 0.85 + rng() * 0.75;
 
-      if (roll < 0.56) {
+      if (roll < 0.68) {
         col = Math.floor(rng() * 3);
         row = 0;
-        scale = 0.88 + rng() * 0.82;
-      } else if (roll < 0.72) {
+        scale = 0.84 + rng() * 0.72;
+      } else if (roll < 0.79) {
         col = 0; // Purple Lupines & White Daisies (signature foreground detail in concept art!)
         row = 2;
-        scale = 0.95 + rng() * 0.65;
-      } else if (roll < 0.84) {
+        scale = 0.88 + rng() * 0.56;
+      } else if (roll < 0.91) {
         col = 1; // Golden Buttercups
         row = 2;
-        scale = 0.88 + rng() * 0.6;
-      } else if (roll < 0.91) {
+        scale = 0.82 + rng() * 0.52;
+      } else if (roll < 0.965) {
         col = rng() < 0.55 ? 0 : 1; // Ferns & Clover
         row = 1;
-        scale = 0.95 + rng() * 0.7;
-      } else if (roll < 0.96) {
+        scale = 0.90 + rng() * 0.65;
+      } else if (roll < 0.99) {
         col = 2; // Painterly Miniature Bush Clump
         row = 1;
-        scale = 1.35 + rng() * 1.1;
+        scale = 1.25 + rng() * 0.95;
       } else {
-        col = 2; // Glowing Cyan Mana-Rune Blossoms near the ruins
+        col = 2; // Rare Glowing Cyan Mana-Rune Blossoms as magical accents
         row = 2;
         scale = 1.05 + rng() * 0.55;
       }

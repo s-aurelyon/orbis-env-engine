@@ -32,13 +32,13 @@ export const ATMOSPHERE_PRESETS: Record<TimePresetId, Omit<AtmosphereSettings, '
     sunColor: new THREE.Color('#fff0bd'),
     shadowTint: new THREE.Color('#3b6a94'),
     bounceColor: new THREE.Color('#4a7f52'),
-    fogNearColor: new THREE.Color('#d8efe9'),
-    fogFarColor: new THREE.Color('#8ec6e6'),
-    fogDensity: 0.0036,
+    fogNearColor: new THREE.Color('#daf0ec'),
+    fogFarColor: new THREE.Color('#9cd0ee'),
+    fogDensity: 0.0044,
     celSoftness: 0.14,
     windStrength: 1.0,
-    bloomStrength: 0.24,
-    godRayStrength: 0.26,
+    bloomStrength: 0.18,
+    godRayStrength: 0.24,
   },
   midday: {
     sunElevation: 54,
@@ -235,11 +235,12 @@ export class Atmosphere {
           vec3 col = tex.rgb;
           vec3 sunTint = mix(vec3(1.0), uSunColor * 1.18, pow(sunAlign, 1.8) * 0.72 + 0.12);
           col *= sunTint;
-          // Push darker underside billows subtly toward current time-of-day sky shadow tone
-          col = mix(col * mix(vec3(0.86), uShadowTint * 1.45, 0.32), col, smoothstep(0.55, 0.90, luma));
-          col = mix(col, uHorizonColor * 1.04, 0.10);
+          // Lift darker underside billows toward luminous Genshin sky-periwinkle rather than dark grey
+          vec3 cloudShadow = mix(vec3(0.76, 0.85, 0.96), uShadowTint * 1.62, 0.34);
+          col = mix(col * cloudShadow, col, smoothstep(0.45, 0.88, luma));
+          col = mix(col, uHorizonColor * 1.05, 0.14);
 
-          gl_FragColor = vec4(col, tex.a * 0.96);
+          gl_FragColor = vec4(col, tex.a * 0.95);
         }
       `,
     });
