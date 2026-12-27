@@ -1,0 +1,21 @@
+{
+  "name": "orbis-env-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Stylized anime fantasy environment-only 3D engine & world editor inspired by Genshin Impact and DragonSword: Awakening",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "gen:textures": "python3 tools/generate_foliage_cards.py && python3 tools/generate_sky_and_surface_textures.py"
+  },
+  "dependencies": {
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.174.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0"
+  }
+}
