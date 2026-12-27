@@ -1,65 +1,101 @@
-# ORBIS — Stylized Anime Environment Engine & World Editor
+# ORBIS — Stylized 3D Environment Engine
 
-A lightweight, environment-focused 3D rendering engine and interactive world author inspired by **Genshin Impact** and **DragonSword : Awakening**. Built with **TypeScript, Three.js, and custom GLSL shaders** — stripped of RPG/combat bloat so every subsystem focuses purely on creating vibrant, painterly anime open-world landscapes.
+A production-quality, real-time **Genshin Impact / DragonSword: Awakening**-inspired 3D stylized environment engine and interactive world editor built with **TypeScript, Vite 6, Three.js r174, custom GLSL shaders**, and a **100% CPU-only procedural painterly texture pipeline**.
 
-### Live 3D Engine & World Editor
-![ORBIS Live Stylized Engine Screenshot](docs/engine_preview.png)
-
-### Concept Art Direction
-![Sunlit Highlands Concept Art](docs/concept_sunlit_highlands.jpg)
+![ORBIS Stylized Environment Engine — Editor HUD & Hero Vista](docs/engine_preview.png)
 
 ---
 
-## Key Stylized Rendering Features
+## Visual Showcase (Captured from Live WebGL Engine)
 
-- **Spherical Normal Transfer on Tree Canopy Cards (`src/engine/StylizedTreeSystem.ts`):**
-  Tree canopies are assembled from GPU-instanced alpha cards (`tree_canopy_cards_rgba.png`) arranged in cloud-like lobes around sculpted trunks. Each card's lighting normal radiates outward from its canopy lobe center rather than its flat quad face, producing cohesive Ghibli/Genshin-style cel-shaded foliage volumes with sunlit Fresnel rim glow.
-- **GPU-Instanced Meadow Foliage Cards (`src/engine/FoliageCardSystem.ts`):**
-  Renders 18,000–26,000 crossed-quad grass tufts, ferns, clover, wildflowers, shrubs, and glowing mana-rune blossoms from a single 3×3 true-RGBA atlas (`meadow_foliage_cards_rgba.png`) with terrain-matched root color blending and two-layer world-space rolling wind waves.
-- **Cel-Shaded Heightmap & Triplanar Cliff Terrain (`src/engine/TerrainSystem.ts`):**
-  4-channel splatmap terrain (emerald meadow, sunlit highland turf, warm cobblestone paths, and triplanar pale-stone cliffs) lit by a stepped half-Lambert cel ramp with cool blue-teal sky-tinted shadows and height-aware aerial perspective fog.
-- **Stylized Turquoise River & Cascading Waterfalls (`src/engine/StylizedWater.ts`):**
-  Depth-tinted turquoise-to-cerulean water shader with animated shoreline foam waves, specular sun glints, and cascading foam waterfall curtains.
-- **Painterly Anime Sky & Drifting Cloud Cards (`src/engine/Atmosphere.ts`):**
-  Gradient sky dome with sun scattering halo, drifting cumulus cloud cards (`sky_cloud_cards_rgba.png`), floating sunlit pollen/mana motes, and 4 instant Time-of-Day moods (*Golden Hour*, *Crisp Midday*, *Amber Sunset*, *Twilight*).
-- **Interactive World Authoring Editor (`src/ui/EditorHUD.ts`):**
-  Real-time terrain sculpting (Raise, Carve, Smooth), splatmap path painting, live foliage/wildflower/mana-herb brushes, 4-species stylized tree stamping (*Emerald Broadleaf*, *Golden Autumn Maple*, *Highland Pine*, *Sacred Blossom*), cinematic camera bookmarks, and JSON world export/import.
+| Hero Vista (Golden Hour) | Ancient Wind-Temple Rune Archway |
+| :---: | :---: |
+| ![Hero Vista](docs/preview_vista.png) | ![Rune Archway](docs/preview_archway.png) |
+
+| Arched Bridge & Terraced Waterfalls | Organic Canopies & Sakura Shrine Tree |
+| :---: | :---: |
+| ![Waterfalls & Bridge](docs/preview_waterfall.png) | ![Organic Canopies](docs/preview_canopy.png) |
+
+| Amber Sunset Lighting Preset | Original Concept Art Direction |
+| :---: | :---: |
+| ![Amber Sunset](docs/preview_sunset.png) | ![Concept Art](docs/concept_sunlit_highlands.jpg) |
 
 ---
 
-## Foliage & Sky Card Atlases
+## Key Features & Rendering Architecture
 
-All texture cards are true-RGBA PNG atlases with mipmap-safe UV margins, generated via reproducible Python scripts in `tools/`:
+- **Unified Genshin 3-Band Cel Lighting & Real Cast Shadows (`src/engine/shaders/genshinLighting.ts`)**
+  - Custom 3-band stylized cel ramp with cool blue-teal shadows (`uShadowTint`), sky-to-ground hemisphere bounce GI (`uBounceColor`), warm terminator subsurface shift, Fresnel sun rims, and **9-tap Interleaved-Gradient-Noise (IGN) Poisson PCF** real directional shadow maps.
+  - Height-aware **3-stop aerial perspective fog** with forward Mie sun-scatter glow.
+- **Post-Processing Pipeline (`src/engine/shaders/PostProcessing.ts`)**
+  - Half-resolution `UnrealBloomPass` calibrated for HDR cyan runes, sun disc, and delicate water sparkles + 12-sample radial volumetric god-rays + anime filmic grading.
+- **CPU-Only Painterly Texture & Card Atlas Pipeline (`tools/generate_genshin_textures.py`)**
+  - Generates seamless painterly grass, stratified cliffs + normal maps, cobblestones, weathered limestone, stylized bark, a **2×2 lineless tree canopy atlas** (Emerald Oak, Autumn Maple, Highland Pine, Sakura Blossom), a **3×3 meadow foliage atlas** (grass tufts, ferns, clover, shrubs, purple lupines, buttercups, glowing mana blossoms), and a **2×2 cumulus cloud atlas** with **Euclidean Distance Transform (EDT) alpha-color bleed** for fringe-free mipmapping.
+- **Sculpted Procedural 3D World Assets (`src/engine/assets/`)**
+  - **`StratifiedCliffsAndRocks.ts`**: Log-sum-exp faceted Genshin boulders (with baked moss, crevice AO, and bevel highlights) and multi-tiered stratified canyon mesas with overhanging emerald turf caps.
+  - **`SculptedArchwayAndRuins.ts`**: Chamfered Wind-Temple Rune Archway with recessed glowing cyan rune inlays, 13 beveled arch voussoirs, fractured flanking pillars, 6 Catmull-Rom 3D hanging ivy garlands, stepped flagstones, 4 wayshrine lanterns, and an arched stone-and-timber river footbridge.
+  - **`OrganicTreeGenerator.ts` & `StylizedTreeSystem.ts`**: Tapered Catmull-Rom trunks/boughs with spherical-normal instanced canopy cards, highlight shoulder rolloff, and alpha-tested dappled shadow casting.
+- **Interactive World Editor HUD (`src/ui/EditorHUD.ts`)**
+  - Live terrain sculpting (`Raise`, `Lower`, `Smooth`), splat & foliage painting (`Path`, `Grass`, `Wildflowers`, `Mana Herbs`), tree stamping across 4 species, 4 time-of-day presets (`Golden Hour`, `Crisp Midday`, `Amber Sunset`, `Twilight`), real-time sun/cel/bloom/wind/fog sliders, 4 camera bookmarks, and full JSON world save/load.
 
-| Atlas | Grid | Contents |
-| :--- | :--- | :--- |
-| `public/assets/textures/tree_canopy_cards_rgba.png` | 2×2 | Emerald Broadleaf, Golden Autumn Maple, Highland Pine Fan, Sacred Blossom |
-| `public/assets/textures/meadow_foliage_cards_rgba.png` | 3×3 | 3 Grass Tufts, Fern, Clover, Shrub Card, Sky Wildflowers, Golden Buttercups, Glowing Mana-Rune Blossoms |
-| `public/assets/textures/sky_cloud_cards_rgba.png` | 2×2 | 4 Painterly Cumulus Cloud Cards (alpha-bleed safe, zero dark halo) |
+---
+
+## Project Structure
+
+```text
+orbis-env-engine/
+├── public/assets/textures/        # Generated painterly textures & RGBA card atlases
+├── src/
+│   ├── engine/
+│   │   ├── EnvironmentEngine.ts   # Main WebGL orchestrator, camera bookmarks, brushes & save/load
+│   │   ├── Atmosphere.ts          # 3-stop sky dome, hero cumulus clouds, sun light & time presets
+│   │   ├── TerrainSystem.ts       # 192×192 heightmap, triplanar cliffs, splat blending & sculpting
+│   │   ├── FoliageCardSystem.ts   # 21,500+ instanced meadow cards with terrain root-blend & LOD fade
+│   │   ├── StylizedTreeSystem.ts  # Spherical-normal canopy billboards + alpha-tested cast shadows
+│   │   ├── StylizedWater.ts       # Depth-tinted turquoise river, sparkles, waterfalls & plunge mist
+│   │   ├── assets/
+│   │   │   ├── OrganicTreeGenerator.ts
+│   │   │   ├── SculptedArchwayAndRuins.ts
+│   │   │   └── StratifiedCliffsAndRocks.ts
+│   │   └── shaders/
+│   │       ├── types.ts
+│   │       ├── genshinLighting.ts
+│   │       ├── genshinMaterials.ts
+│   │       └── PostProcessing.ts
+│   └── ui/EditorHUD.ts            # Studio glassmorphic editor HUD
+├── tools/
+│   ├── generate_genshin_textures.py  # Reproducible CPU painterly texture & atlas generator
+│   └── capture_views.py              # Deterministic headless Playwright multi-angle QC capture
+└── docs/
+    ├── RND_NOTES.md               # Detailed R&D log, shader experiments & v1→v4 visual QC notes
+    └── preview_*.png              # Curated multi-angle WebGL renders
+```
 
 ---
 
 ## Quick Start
 
 ```bash
+# Install dependencies
 npm install
-npm run dev
-```
 
-Open the local URL printed by Vite (default `http://localhost:5173`).
+# Run live interactive dev server (http://localhost:5173)
+npm run dev
+
+# Type-check & build optimized production bundle
+npm run build
+
+# Regenerate all painterly textures & RGBA foliage atlases (CPU-only: Python + Pillow/NumPy/SciPy)
+npm run gen:textures
+
+# Capture deterministic 1600×900 multi-angle QC screenshots (requires Playwright)
+python3 tools/capture_views.py --out docs/qc_shots
+```
 
 ### Controls
-- **Orbit / Inspect:** Left-drag to orbit, scroll to zoom, right-drag to pan
-- **Free-Fly Navigation:** `W A S D` + `Q`/`E` for elevation (`Shift` to boost)
-- **Sculpt & Paint:** Pick any brush from the left dock and click/drag on the terrain
-- **Clean Screenshot Mode:** Press `H` to toggle the editor HUD
+- **Orbit / Paint**: Left-click drag (depending on active brush in the left toolbar)
+- **Fly Navigation**: `W A S D` + `Q` / `E` elevation (`Shift` to boost)
+- **Toggle HUD**: `H` (or bottom-right button)
+- **Camera Bookmarks**: Top-right bar (`Vista`, `Rune Arch`, `Waterfalls`, `Tree Canopy`)
 
-### Regenerate Procedural Texture Atlases
-```bash
-npm run gen:textures
-```
-
-### Production Build
-```bash
-npm run build
-```
+For full technical breakdowns, shader research, and iterative visual QC logs, see [`docs/RND_NOTES.md`](docs/RND_NOTES.md).
