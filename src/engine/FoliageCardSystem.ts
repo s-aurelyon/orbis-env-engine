@@ -92,13 +92,18 @@ export class FoliageCardSystem {
           vec3 pos = position;
           vec4 worldOrigin = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
 
+          // Distance-based LOD scale-down: smoothly sinks far grass into matching terrain albedo to cut overdraw
+          float camDist = length(worldOrigin.xyz - cameraPosition);
+          float lodScale = 1.0 - smoothstep(72.0, 118.0, camDist);
+          pos *= lodScale;
+
           // Rolling golden Genshin meadow wind waves + fine per-blade tip flutter
           float gust = sin(worldOrigin.x * 0.072 + worldOrigin.z * 0.044 - uTime * 1.85) * 0.5 + 0.5;
           float gust2 = sin(worldOrigin.x * 0.028 - worldOrigin.z * 0.078 - uTime * 1.1) * 0.5 + 0.5;
           vWindWave = gust * 0.65 + gust2 * 0.35;
 
-          float bend = (0.14 + vWindWave * 0.40) * uWindStrength * (vBladeY * vBladeY);
-          float flutter = sin(uTime * 3.5 + aPhase.w * 6.2831) * 0.065 * uWindStrength * vBladeY;
+          float bend = (0.14 + vWindWave * 0.40) * uWindStrength * (vBladeY * vBladeY) * lodScale;
+          float flutter = sin(uTime * 3.5 + aPhase.w * 6.2831) * 0.065 * uWindStrength * vBladeY * lodScale;
 
           vec4 wp = instanceMatrix * vec4(pos, 1.0);
           wp.x += bend + flutter;
