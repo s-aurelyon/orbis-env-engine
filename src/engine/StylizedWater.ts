@@ -1,11 +1,16 @@
 import * as THREE from 'three';
-import type { SharedUniforms } from './Atmosphere';
+import type { SharedUniforms } from './shaders/types';
+import {
+  GENSHIN_FOG_FUNCS_GLSL,
+  GENSHIN_SHARED_UNIFORMS_GLSL,
+  createGenshinUniformRefs,
+} from './shaders/genshinLighting';
 import { TerrainSystem, WATER_LEVEL, WORLD_SIZE } from './TerrainSystem';
 
 /**
  * Stylized Genshin / DragonSword Turquoise River & Cascading Waterfalls.
- * Features translucent turquoise-to-cerulean water tinting, animated shoreline foam,
- * sparkling sun reflections, and cascading waterfall ribbons down the eastern cliffs.
+ * Features depth-tinted emerald-to-cerulean water, animated anime shoreline foam,
+ * shimmering sun sparkles, cascading waterfall curtains, and rising mist plunge halos.
  */
 export class StylizedWater {
   public readonly riverMesh: THREE.Mesh;
@@ -16,9 +21,7 @@ export class StylizedWater {
     terrain: TerrainSystem,
     shared: SharedUniforms
   ) {
-    // High-subdivision water plane storing underlying terrain depth in vertex attribute
-    // so the shader can paint crisp shoreline foam & turquoise shallows without a second depth pass!
-    const segs = 120;
+    const segs = 136;
     const waterGeo = new THREE.PlaneGeometry(WORLD_SIZE, WORLD_SIZE, segs, segs);
     waterGeo.rotateX(-Math.PI / 2);
 
@@ -36,11 +39,7 @@ export class StylizedWater {
       transparent: true,
       depthWrite: false,
       uniforms: {
-        uTime: shared.uTime,
-        uSunDir: shared.uSunDir,
-        uSunColor: shared.uSunColor,
-        uFogColor: shared.uFogColor,
-        uFogDensity: shared.uFogDensity,
+        ...createGenshinUniformRefs(shared),
       },
       vertexShader: /* glsl */ `
         attribute float aDepth;
@@ -50,21 +49,18 @@ export class StylizedWater {
         void main() {
           vDepth = aDepth;
           vec3 p = position;
-          p.y += sin(p.x * 0.35 + uTime * 2.0) * 0.045 + cos(p.z * 0.28 - uTime * 1.7) * 0.045;
+          p.y += sin(p.x * 0.35 + uTime * 2.1) * 0.045 + cos(p.z * 0.28 - uTime * 1.7) * 0.045;
           vec4 wp = modelMatrix * vec4(p, 1.0);
           vWorldPos = wp.xyz;
           gl_Position = projectionMatrix * viewMatrix * wp;
         }
       `,
       fragmentShader: /* glsl */ `
-        uniform float uTime;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform vec3 uFogColor;
-        uniform float uFogDensity;
-
+        ${GENSHIN_SHARED_UNIFORMS_GLSL}
         varying vec3 vWorldPos;
         varying float vDepth;
+
+        ${GENSHIN_FOG_FUNCS_GLSL}
 
         float hash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -84,45 +80,42 @@ export class StylizedWater {
         void main() {
           if (vDepth < -0.15) discard;
 
-          // Scrolling stylized water ripples
-          vec2 flowUv1 = vWorldPos.xz * 0.16 + vec2(0.0, -uTime * 0.52);
-          vec2 flowUv2 = vWorldPos.xz * 0.28 + vec2(uTime * 0.14, -uTime * 0.36);
+          vec2 flowUv1 = vWorldPos.xz * 0.16 + vec2(0.0, -uTime * 0.54);
+          vec2 flowUv2 = vWorldPos.xz * 0.30 + vec2(uTime * 0.14, -uTime * 0.38);
           float r1 = noise(flowUv1);
           float r2 = noise(flowUv2);
-          float ripple = r1 * 0.6 + r2 * 0.4;
+          float ripple = r1 * 0.58 + r2 * 0.42;
 
-          // Luminous Genshin turquoise shallows -> deep cerulean river channel
+          // Luminous Genshin turquoise shallows -> rich sapphire-cerulean river channel
           float depthT = clamp(vDepth / 3.2, 0.0, 1.0);
-          vec3 shallowCol = vec3(0.24, 0.80, 0.78);
-          vec3 deepCol    = vec3(0.08, 0.44, 0.66);
+          vec3 shallowCol = vec3(0.24, 0.84, 0.80);
+          vec3 deepCol    = vec3(0.08, 0.46, 0.68);
           vec3 col = mix(shallowCol, deepCol, smoothstep(0.0, 1.0, depthT));
 
-          // Stylized caustics / flowing light streaks
-          float streak = smoothstep(0.66, 0.84, ripple);
-          col = mix(col, vec3(0.65, 0.95, 0.96), streak * 0.32);
+          // Stylized flowing caustics & shimmering water bands
+          float streak = smoothstep(0.64, 0.84, ripple);
+          col = mix(col, vec3(0.66, 0.96, 0.98), streak * 0.36);
 
-          // Crisp anime white shoreline foam wave
-          float shoreWave = sin(vDepth * 8.0 - uTime * 3.0 + ripple * 4.5) * 0.5 + 0.5;
-          float shoreFoam = (1.0 - smoothstep(0.0, 0.85, vDepth)) * smoothstep(0.32, 0.68, shoreWave + (0.45 - vDepth));
-          col = mix(col, vec3(0.95, 0.99, 1.0), clamp(shoreFoam, 0.0, 1.0));
+          // Crisp animated anime white shoreline foam waves
+          float shoreWave = sin(vDepth * 8.5 - uTime * 3.1 + ripple * 4.5) * 0.5 + 0.5;
+          float shoreFoam = (1.0 - smoothstep(0.0, 0.90, vDepth)) * smoothstep(0.30, 0.68, shoreWave + (0.48 - vDepth));
+          col = mix(col, vec3(0.96, 0.99, 1.0), clamp(shoreFoam, 0.0, 1.0));
 
-          // Sun specular sparkles across the river surface
-          vec3 N = normalize(vec3((r1 - 0.5) * 0.28, 1.0, (r2 - 0.5) * 0.28));
+          // Crisp sunlit specular sparkles (gently trigger UnrealBloom!)
+          vec3 N = normalize(vec3((r1 - 0.5) * 0.32, 1.0, (r2 - 0.5) * 0.32));
           vec3 V = normalize(cameraPosition - vWorldPos);
           vec3 H = normalize(normalize(uSunDir) + V);
-          float spec = pow(max(dot(N, H), 0.0), 72.0);
-          col += uSunColor * smoothstep(0.22, 0.65, spec) * 0.95;
+          float spec = pow(max(dot(N, H), 0.0), 80.0);
+          col += uSunColor * smoothstep(0.18, 0.58, spec) * 1.15;
 
-          // Sky Fresnel reflection tint
+          // Luminous sky Fresnel reflection
           float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-          col = mix(col, mix(uFogColor, vec3(0.75, 0.94, 1.0), 0.5), fresnel * 0.36);
+          col = mix(col, mix(uFogNearColor, vec3(0.74, 0.94, 1.0), 0.55), fresnel * 0.40);
 
-          float dist = length(cameraPosition - vWorldPos);
-          float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 1.55) * 1.15);
-          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 0.92));
+          col = applyGenshinFog(col, vWorldPos, cameraPosition, uSunDir);
 
-          float alpha = smoothstep(-0.08, 0.35, vDepth) * 0.88;
-          gl_FragColor = vec4(col, clamp(alpha + shoreFoam * 0.4, 0.0, 0.96));
+          float alpha = smoothstep(-0.08, 0.35, vDepth) * 0.90;
+          gl_FragColor = vec4(col, clamp(alpha + shoreFoam * 0.42, 0.0, 0.97));
         }
       `,
     });
@@ -132,7 +125,7 @@ export class StylizedWater {
     this.riverMesh.name = 'TurquoiseRiver';
     scene.add(this.riverMesh);
 
-    // Cascading Eastern Cliff Waterfalls (matching the concept art's right-hand cliffs!)
+    // Cascading Eastern Cliff Waterfalls with animated plunge mist clouds
     this.waterfallGroup = new THREE.Group();
     this.waterfallGroup.name = 'StylizedWaterfalls';
 
@@ -141,10 +134,7 @@ export class StylizedWater {
       depthWrite: false,
       side: THREE.DoubleSide,
       uniforms: {
-        uTime: shared.uTime,
-        uSunColor: shared.uSunColor,
-        uFogColor: shared.uFogColor,
-        uFogDensity: shared.uFogDensity,
+        ...createGenshinUniformRefs(shared),
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -157,12 +147,11 @@ export class StylizedWater {
         }
       `,
       fragmentShader: /* glsl */ `
-        uniform float uTime;
-        uniform vec3 uSunColor;
-        uniform vec3 uFogColor;
-        uniform float uFogDensity;
+        ${GENSHIN_SHARED_UNIFORMS_GLSL}
         varying vec2 vUv;
         varying vec3 vWorldPos;
+
+        ${GENSHIN_FOG_FUNCS_GLSL}
 
         float hash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -179,43 +168,68 @@ export class StylizedWater {
         }
 
         void main() {
-          // Fast vertical scrolling anime foam ribbons
-          float n1 = noise(vec2(vUv.x * 7.5, vUv.y * 5.0 + uTime * 2.8));
-          float n2 = noise(vec2(vUv.x * 14.0, vUv.y * 8.0 + uTime * 4.4));
+          float n1 = noise(vec2(vUv.x * 8.0, vUv.y * 5.0 + uTime * 3.0));
+          float n2 = noise(vec2(vUv.x * 16.0, vUv.y * 9.0 + uTime * 4.6));
           float edgeFade = smoothstep(0.0, 0.16, vUv.x) * smoothstep(1.0, 0.84, vUv.x);
 
-          float foam = smoothstep(0.38, 0.72, n1 * 0.65 + n2 * 0.35);
-          // Heavy bright foam at top crest and bottom plunge splash
+          float foam = smoothstep(0.36, 0.70, n1 * 0.65 + n2 * 0.35);
           float crest = smoothstep(0.78, 1.0, vUv.y);
-          float plunge = 1.0 - smoothstep(0.0, 0.24, vUv.y);
+          float plunge = 1.0 - smoothstep(0.0, 0.28, vUv.y);
 
-          vec3 waterCol = vec3(0.36, 0.84, 0.90);
-          vec3 foamCol = mix(vec3(0.92, 0.98, 1.0), uSunColor, 0.15);
-          vec3 col = mix(waterCol, foamCol, clamp(foam * 0.75 + crest + plunge, 0.0, 1.0));
+          vec3 waterCol = vec3(0.32, 0.84, 0.90);
+          vec3 foamCol = mix(vec3(0.95, 0.99, 1.0), uSunColor, 0.14);
+          vec3 col = mix(waterCol, foamCol, clamp(foam * 0.78 + crest + plunge, 0.0, 1.0));
 
-          float dist = length(cameraPosition - vWorldPos);
-          float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 1.55) * 0.95);
-          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 0.9));
+          col = applyGenshinFog(col, vWorldPos, cameraPosition, uSunDir);
 
-          float alpha = edgeFade * (0.62 + 0.35 * max(foam, max(crest, plunge)));
-          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.95));
+          float alpha = edgeFade * (0.64 + 0.34 * max(foam, max(crest, plunge)));
+          gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.96));
+        }
+      `,
+    });
+
+    const mistMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: shared.uTime,
+        uSunColor: shared.uSunColor,
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform vec3 uSunColor;
+        varying vec2 vUv;
+        void main() {
+          vec2 p = vUv - 0.5;
+          float r = length(p);
+          float ripple = sin(r * 18.0 - uTime * 3.2) * 0.15 + 0.85;
+          float soft = smoothstep(0.5, 0.08, r) * ripple;
+          vec3 col = mix(vec3(0.84, 0.97, 1.0), uSunColor, 0.18);
+          gl_FragColor = vec4(col, soft * 0.58);
         }
       `,
     });
 
     const falls = [
-      { x: 40.5, z: -2.0, width: 4.8, height: 15.5, rotY: -Math.PI * 0.52 },
-      { x: 45.0, z: -26.0, width: 3.8, height: 18.0, rotY: -Math.PI * 0.45 },
-      { x: 38.0, z: 18.0, width: 3.2, height: 12.0, rotY: -Math.PI * 0.58 },
+      { x: 40.5, z: -2.0, width: 5.2, height: 16.5, rotY: -Math.PI * 0.52 },
+      { x: 45.0, z: -26.0, width: 4.2, height: 18.5, rotY: -Math.PI * 0.45 },
+      { x: 38.0, z: 18.0, width: 3.6, height: 12.8, rotY: -Math.PI * 0.58 },
     ];
 
     for (const f of falls) {
-      // Gently curved waterfall curtain
       const geo = new THREE.PlaneGeometry(f.width, f.height, 8, 16);
       const gp = geo.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < gp.count; i++) {
-        const ny = (gp.getY(i) / f.height) + 0.5; // 0 bottom .. 1 top
-        const arc = Math.sin(ny * Math.PI * 0.85) * 1.6;
+        const ny = gp.getY(i) / f.height + 0.5;
+        const arc = Math.sin(ny * Math.PI * 0.85) * 1.8;
         gp.setZ(i, arc);
       }
       geo.computeVertexNormals();
@@ -224,17 +238,10 @@ export class StylizedWater {
       mesh.rotation.y = f.rotY;
       this.waterfallGroup.add(mesh);
 
-      // Luminous mist ring at the waterfall base
-      const splashGeo = new THREE.CircleGeometry(f.width * 1.05, 20);
+      const splashGeo = new THREE.PlaneGeometry(f.width * 2.4, f.width * 2.4);
       splashGeo.rotateX(-Math.PI / 2);
-      const splashMat = new THREE.MeshBasicMaterial({
-        color: 0xdff8ff,
-        transparent: true,
-        opacity: 0.48,
-        depthWrite: false,
-      });
-      const splash = new THREE.Mesh(splashGeo, splashMat);
-      splash.position.set(f.x - 1.2, WATER_LEVEL + 0.14, f.z);
+      const splash = new THREE.Mesh(splashGeo, mistMat);
+      splash.position.set(f.x - 1.4, WATER_LEVEL + 0.16, f.z);
       this.waterfallGroup.add(splash);
     }
 

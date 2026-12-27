@@ -1,9 +1,16 @@
 import * as THREE from 'three';
 import { mulberry32 } from './noise';
-import type { SharedUniforms } from './Atmosphere';
+import type { SharedUniforms } from './shaders/types';
+import {
+  GENSHIN_FOG_FUNCS_GLSL,
+  GENSHIN_LIGHTING_FUNCS_GLSL,
+  GENSHIN_SHARED_UNIFORMS_GLSL,
+  createGenshinUniformRefs,
+} from './shaders/genshinLighting';
+import { buildOrganicTreeGeometry, type TreeSpecies } from './assets/OrganicTreeGenerator';
 import { TerrainSystem, WATER_LEVEL } from './TerrainSystem';
 
-export type TreeSpecies = 'emerald' | 'autumn' | 'pine' | 'blossom';
+export type { TreeSpecies };
 
 export interface PlacedTree {
   x: number;
@@ -14,19 +21,20 @@ export interface PlacedTree {
 }
 
 const SPECIES_ATLAS: Record<TreeSpecies, [number, number]> = {
-  emerald: [0, 0], // Top-left in 2x2 atlas
+  emerald: [0, 0], // Top-left
   autumn: [1, 0],  // Top-right
   pine: [0, 1],    // Bottom-left
   blossom: [1, 1], // Bottom-right
 };
 
-const MAX_CANOPY_CARDS = 6000;
+const MAX_CANOPY_CARDS = 8500;
 
 /**
- * Volumetric Stylized Tree Engine.
- * Builds sculpted wooden trunks & branches and populates puffy Ghibli/Genshin canopies
- * using `tree_canopy_cards_rgba.png` with SPHERICAL NORMAL TRANSFER + camera-facing billboard tilt,
- * so overlapping foliage cards shade as one cohesive painted volume.
+ * Volumetric Genshin Stylized Tree Engine.
+ * Combines Catmull-Rom organic multi-level branching trees (`OrganicTreeGenerator`) with
+ * GPU-instanced lineless painterly canopy cards using SPHERICAL NORMAL TRANSFER,
+ * backlit subsurface leaf translucency, and real alpha-tested shadow map casting so every
+ * tree paints dappled cool blue-teal shadows across the meadow!
  */
 export class StylizedTreeSystem {
   public readonly trunkGroup: THREE.Group;
@@ -39,9 +47,9 @@ export class StylizedTreeSystem {
 
   // Per-instance attributes for canopy cards
   private cardCenters = new Float32Array(MAX_CANOPY_CARDS * 3);
-  private cardSphereNormals = new Float32Array(MAX_CANOPY_CARDS * 3); // Transferred spherical normal!
+  private cardSphereNormals = new Float32Array(MAX_CANOPY_CARDS * 3);
   private cardAtlasCell = new Float32Array(MAX_CANOPY_CARDS * 2);
-  private cardParams = new Float32Array(MAX_CANOPY_CARDS * 4); // size, rollAngle, windPhase, lobeY
+  private cardParams = new Float32Array(MAX_CANOPY_CARDS * 4); // size, rollAngle, windPhase, sunWeight
 
   private readonly dummy = new THREE.Object3D();
 
@@ -55,32 +63,32 @@ export class StylizedTreeSystem {
     canopyAtlas.colorSpace = THREE.SRGBColorSpace;
     canopyAtlas.minFilter = THREE.LinearMipmapLinearFilter;
     canopyAtlas.magFilter = THREE.LinearFilter;
+    canopyAtlas.anisotropy = 4;
 
     barkTexture.colorSpace = THREE.SRGBColorSpace;
     barkTexture.wrapS = THREE.RepeatWrapping;
     barkTexture.wrapT = THREE.RepeatWrapping;
+    barkTexture.anisotropy = 4;
 
     this.trunkGroup = new THREE.Group();
     this.trunkGroup.name = 'StylizedTreeTrunks';
     scene.add(this.trunkGroup);
 
-    // Cel-shaded stylized bark material
+    // Unified Genshin cel-shaded bark shader utilizing baked vertex color (R=moss, G=AO, B=edge)
     this.barkMaterial = new THREE.ShaderMaterial({
       uniforms: {
+        ...createGenshinUniformRefs(shared),
         uMap: { value: barkTexture },
-        uSunDir: shared.uSunDir,
-        uSunColor: shared.uSunColor,
-        uShadowTint: shared.uShadowTint,
-        uFogColor: shared.uFogColor,
-        uFogDensity: shared.uFogDensity,
-        uCelSoftness: shared.uCelSoftness,
       },
       vertexShader: /* glsl */ `
+        attribute vec3 color;
         varying vec2 vUv;
         varying vec3 vWorldNormal;
         varying vec3 vWorldPos;
+        varying vec3 vColor;
         void main() {
           vUv = uv;
+          vColor = color;
           vec4 wp = modelMatrix * vec4(position, 1.0);
           vWorldPos = wp.xyz;
           vWorldNormal = normalize(mat3(modelMatrix) * normal);
@@ -88,94 +96,90 @@ export class StylizedTreeSystem {
         }
       `,
       fragmentShader: /* glsl */ `
+        ${GENSHIN_SHARED_UNIFORMS_GLSL}
         uniform sampler2D uMap;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform vec3 uShadowTint;
-        uniform vec3 uFogColor;
-        uniform float uFogDensity;
-        uniform float uCelSoftness;
 
         varying vec2 vUv;
         varying vec3 vWorldNormal;
         varying vec3 vWorldPos;
+        varying vec3 vColor;
+
+        ${GENSHIN_LIGHTING_FUNCS_GLSL}
+        ${GENSHIN_FOG_FUNCS_GLSL}
 
         void main() {
           vec3 N = normalize(vWorldNormal);
-          vec3 L = normalize(uSunDir);
-          vec3 albedo = texture2D(uMap, vUv * vec2(1.5, 3.0)).rgb;
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          vec3 barkTex = texture2D(uMap, vUv * vec2(1.2, 0.85)).rgb;
 
-          float hl = dot(N, L) * 0.5 + 0.5;
-          float lit = smoothstep(0.45 - uCelSoftness, 0.45 + uCelSoftness, hl);
-          vec3 col = mix(albedo * mix(vec3(0.45), uShadowTint, 0.6), albedo * mix(vec3(1.0), uSunColor, 0.35), lit);
+          // Subtle upward moss on root flare & lower branches from vertex color.r
+          vec3 mossCol = vec3(0.32, 0.56, 0.25);
+          vec3 albedo = mix(barkTex, mossCol, clamp(vColor.r * 0.55, 0.0, 0.6));
+          albedo *= (0.94 + vColor.b * 0.14);
 
-          float dist = length(cameraPosition - vWorldPos);
-          float heightAtten = exp(-max(0.0, vWorldPos.y + 4.0) * 0.018);
-          float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 1.55) * (0.72 + 0.45 * heightAtten));
-          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 0.92));
+          float shadowFactor = sampleGenshinShadow(vWorldPos, N);
+          vec3 col = applyGenshinLighting(albedo, N, V, shadowFactor, vColor.g, 0.05, 0.16);
+          col = applyGenshinFog(col, vWorldPos, cameraPosition, uSunDir);
 
           gl_FragColor = vec4(col, 1.0);
         }
       `,
     });
 
-    // Canopy Card Billboard Geometry with Spherical Normal Transfer Shader
+    // Canopy Card Billboard Geometry with Spherical Normal Transfer
     const cardGeo = new THREE.PlaneGeometry(1, 1);
     cardGeo.setAttribute('aCenter', new THREE.InstancedBufferAttribute(this.cardCenters, 3));
     cardGeo.setAttribute('aSphereNormal', new THREE.InstancedBufferAttribute(this.cardSphereNormals, 3));
     cardGeo.setAttribute('aAtlasCell', new THREE.InstancedBufferAttribute(this.cardAtlasCell, 2));
     cardGeo.setAttribute('aParams', new THREE.InstancedBufferAttribute(this.cardParams, 4));
 
+    const canopyVertexChunk = /* glsl */ `
+      attribute vec3 aCenter;
+      attribute vec3 aSphereNormal;
+      attribute vec2 aAtlasCell;
+      attribute vec4 aParams; // x: size, y: roll, z: windPhase, w: sunWeight
+
+      uniform float uTime;
+      uniform float uWindStrength;
+    `;
+
     this.canopyMaterial = new THREE.ShaderMaterial({
       side: THREE.DoubleSide,
       uniforms: {
+        ...createGenshinUniformRefs(shared),
         uMap: { value: canopyAtlas },
-        uTime: shared.uTime,
-        uSunDir: shared.uSunDir,
-        uSunColor: shared.uSunColor,
-        uShadowTint: shared.uShadowTint,
-        uFogColor: shared.uFogColor,
-        uFogDensity: shared.uFogDensity,
-        uWindStrength: shared.uWindStrength,
-        uCelSoftness: shared.uCelSoftness,
       },
       vertexShader: /* glsl */ `
-        attribute vec3 aCenter;
-        attribute vec3 aSphereNormal;
-        attribute vec2 aAtlasCell;
-        attribute vec4 aParams; // x: size, y: roll, z: windPhase, w: heightBias
-
-        uniform float uTime;
-        uniform float uWindStrength;
+        ${canopyVertexChunk}
 
         varying vec2 vAtlasUv;
         varying vec3 vSphereNormal;
         varying vec3 vWorldPos;
-        varying vec2 vLocalUv;
-        varying float vHeightBias;
+        varying float vSunWeight;
+        varying float vCardSeed;
 
         void main() {
-          vLocalUv = uv;
-          vHeightBias = aParams.w;
+          vSunWeight = aParams.w;
+          vCardSeed = aParams.z;
 
-          // Map into 2x2 canopy card atlas with padding
+          // 2x2 canopy atlas mapping with safety inset
           float pad = 0.012;
           vec2 luv = mix(vec2(pad), vec2(1.0 - pad), uv);
           float uBase = aAtlasCell.x * 0.5;
           float vBase = (1.0 - aAtlasCell.y) * 0.5;
           vAtlasUv = vec2(uBase + luv.x * 0.5, vBase + luv.y * 0.5);
 
-          // Organic canopy wind sway + gentle per-card flutter
-          float sway = sin(uTime * 1.45 + aCenter.x * 0.14 + aCenter.z * 0.11 + aParams.z * 6.28) * 0.24 * uWindStrength;
-          float bob = cos(uTime * 2.1 + aParams.z * 12.0) * 0.08 * uWindStrength;
-          vec3 center = aCenter + vec3(sway, bob, sway * 0.45);
+          // Gentle organic canopy breathing & breeze flutter
+          float sway = sin(uTime * 1.35 + aCenter.x * 0.14 + aCenter.z * 0.11 + aParams.z * 6.28) * 0.22 * uWindStrength;
+          float bob = cos(uTime * 1.95 + aParams.z * 11.0) * 0.07 * uWindStrength;
+          vec3 center = aCenter + vec3(sway, bob, sway * 0.42);
 
-          // Camera-facing billboard vectors with subtle card roll for painterly silhouettes
+          // Camera-aligned painterly billboard with organic leaf cluster roll
           vec3 camRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
           vec3 camUp    = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
           vec3 camFwd   = normalize(cameraPosition - center);
 
-          float roll = aParams.y + sin(uTime * 1.9 + aParams.z * 8.0) * 0.055 * uWindStrength;
+          float roll = aParams.y + sin(uTime * 1.8 + aParams.z * 8.0) * 0.05 * uWindStrength;
           float cr = cos(roll);
           float sr = sin(roll);
           vec2 localCorner = position.xy * aParams.x;
@@ -184,33 +188,30 @@ export class StylizedTreeSystem {
             localCorner.x * sr + localCorner.y * cr
           );
 
-          // Push card slightly toward camera along its spherical normal for clean depth layering
           vec3 wp = center
             + camRight * rotCorner.x
             + camUp * rotCorner.y
             + camFwd * (aParams.x * 0.12);
 
           vWorldPos = wp;
-          // Blend transferred spherical normal with slight corner curvature for ultra-soft anime shading
-          vSphereNormal = normalize(aSphereNormal + (camRight * position.x + camUp * position.y) * 0.35);
+          // Blend transferred spherical normal with slight corner curvature for soft cloud-like volume
+          vSphereNormal = normalize(aSphereNormal + (camRight * position.x + camUp * position.y) * 0.28);
 
           gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
         }
       `,
       fragmentShader: /* glsl */ `
+        ${GENSHIN_SHARED_UNIFORMS_GLSL}
         uniform sampler2D uMap;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform vec3 uShadowTint;
-        uniform vec3 uFogColor;
-        uniform float uFogDensity;
-        uniform float uCelSoftness;
 
         varying vec2 vAtlasUv;
         varying vec3 vSphereNormal;
         varying vec3 vWorldPos;
-        varying vec2 vLocalUv;
-        varying float vHeightBias;
+        varying float vSunWeight;
+        varying float vCardSeed;
+
+        ${GENSHIN_LIGHTING_FUNCS_GLSL}
+        ${GENSHIN_FOG_FUNCS_GLSL}
 
         void main() {
           vec4 tex = texture2D(uMap, vAtlasUv);
@@ -220,32 +221,26 @@ export class StylizedTreeSystem {
           vec3 L = normalize(uSunDir);
           vec3 V = normalize(cameraPosition - vWorldPos);
 
-          // Spherical normal cel-shading: whole tree shades like one painterly Ghibli/Genshin cloud!
-          float hl = dot(N, L) * 0.5 + 0.5;
-          // Slight vertical crown bias so upper canopy puffs always catch warm sunlight
-          float shaped = clamp(hl * 0.82 + vHeightBias * 0.24, 0.0, 1.0);
+          // Subtle warm-cool artistic leaf cluster variation per card so canopies feel richly hand-painted
+          vec3 cardTint = mix(vec3(0.94, 0.99, 1.02), vec3(1.06, 1.03, 0.92), vCardSeed);
+          vec3 albedo = tex.rgb * cardTint;
 
-          float band1 = smoothstep(0.42 - uCelSoftness, 0.42 + uCelSoftness, shaped);
-          float band2 = smoothstep(0.70 - uCelSoftness, 0.70 + uCelSoftness, shaped);
+          // Bias spherical normal gently upward based on lobe crown sunWeight
+          vec3 crownN = normalize(mix(N, vec3(0.0, 1.0, 0.0), vSunWeight * 0.22));
+          float canopyAo = mix(0.74, 1.0, vSunWeight);
 
-          vec3 shadowCol = tex.rgb * mix(vec3(0.48), uShadowTint * 1.15, 0.62);
-          vec3 midCol = tex.rgb * mix(vec3(0.96), uSunColor, 0.20);
-          vec3 crownLit = tex.rgb * mix(vec3(1.10), uSunColor * 1.20, 0.42);
+          // Use unified Genshin cel lighting (keep shadow factor soft so canopies never self-darken muddy)
+          float rawShadow = sampleGenshinShadow(vWorldPos + crownN * 0.65, crownN);
+          float softShadow = mix(0.55, 1.0, rawShadow);
 
-          vec3 col = mix(shadowCol, midCol, band1);
-          col = mix(col, crownLit, band2 * 0.62);
+          vec3 col = applyGenshinLighting(albedo, crownN, V, softShadow, canopyAo, 0.0, 0.34);
 
-          // Translucent sunlit Fresnel rim on outer canopy puffs
-          float rim = pow(1.0 - max(dot(N, V), 0.0), 2.8) * band1;
-          float backlit = pow(max(dot(-V, L), 0.0), 3.0) * 0.25;
-          col += uSunColor * (rim * 0.24 + backlit * 0.22);
+          // Sun-through-leaves subsurface scattering glow when backlit or on outer sunlit crowns
+          float backlit = pow(max(dot(-V, L), 0.0), 2.6) * (0.35 + 0.65 * vSunWeight);
+          float crownSun = smoothstep(0.45, 0.95, dot(crownN, L) * 0.5 + 0.5) * vSunWeight;
+          col += albedo * uSunColor * (backlit * 0.42 + crownSun * 0.16);
 
-          // Aerial perspective fog matching terrain
-          float dist = length(cameraPosition - vWorldPos);
-          float heightAtten = exp(-max(0.0, vWorldPos.y + 4.0) * 0.018);
-          float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 1.55) * (0.72 + 0.45 * heightAtten));
-          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 0.92));
-
+          col = applyGenshinFog(col, vWorldPos, cameraPosition, uSunDir);
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -253,78 +248,128 @@ export class StylizedTreeSystem {
 
     this.canopyMesh = new THREE.InstancedMesh(cardGeo, this.canopyMaterial, MAX_CANOPY_CARDS);
     this.canopyMesh.frustumCulled = false;
+    this.canopyMesh.castShadow = true; // Casts dappled leafy shadows onto the sunlit grass & ruins!
     this.canopyMesh.name = 'StylizedTreeCanopies';
+
+    // Custom RGBA-packed alpha-tested depth material matching billboard orientation for shadow map pass
+    this.canopyMesh.customDepthMaterial = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
+      uniforms: {
+        uMap: { value: canopyAtlas },
+        uTime: shared.uTime,
+        uWindStrength: shared.uWindStrength,
+      },
+      vertexShader: /* glsl */ `
+        ${canopyVertexChunk}
+        varying vec2 vAtlasUv;
+        varying vec2 vHighPrecisionZW;
+        void main() {
+          float pad = 0.012;
+          vec2 luv = mix(vec2(pad), vec2(1.0 - pad), uv);
+          float uBase = aAtlasCell.x * 0.5;
+          float vBase = (1.0 - aAtlasCell.y) * 0.5;
+          vAtlasUv = vec2(uBase + luv.x * 0.5, vBase + luv.y * 0.5);
+
+          float sway = sin(uTime * 1.35 + aCenter.x * 0.14 + aCenter.z * 0.11 + aParams.z * 6.28) * 0.22 * uWindStrength;
+          vec3 center = aCenter + vec3(sway, 0.0, sway * 0.42);
+
+          // Align shadow card to the directional shadow light's orthographic camera axes
+          vec3 lightRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+          vec3 lightUp    = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
+          vec2 localCorner = position.xy * (aParams.x * 0.88);
+          vec3 wp = center + lightRight * localCorner.x + lightUp * localCorner.y;
+
+          gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+          vHighPrecisionZW = gl_Position.zw;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        #include <packing>
+        uniform sampler2D uMap;
+        varying vec2 vAtlasUv;
+        varying vec2 vHighPrecisionZW;
+        void main() {
+          vec4 tex = texture2D(uMap, vAtlasUv);
+          if (tex.a < 0.45) discard;
+          float fragCoordZ = 0.5 * vHighPrecisionZW.x / vHighPrecisionZW.y + 0.5;
+          gl_FragColor = packDepthToRGBA(fragCoordZ);
+        }
+      `,
+    });
+
     scene.add(this.canopyMesh);
 
     this.populateInitialForest();
   }
 
   private populateInitialForest(): void {
-    // Hero framing trees matching our Sunlit Highlands & Rune Archway concept art!
+    // Artistically composed hero trees matching `concept_sunlit_highlands.jpg`!
+    // Keeps a sweeping open vista from the Rune Archway (-22, 26) down to the Turquoise River & Waterfalls!
     const heroTrees: PlacedTree[] = [
-      // Iconic grand emerald oak framing the far left of the Rune Archway (matching concept art)
-      { x: -39, z: 22, species: 'emerald', scale: 1.45, rotY: 0.4 },
-      // Midground sunlit oak down the slope overlooking the turquoise valley
-      { x: -7, z: 16, species: 'emerald', scale: 1.08, rotY: 1.8 },
-      // Foreground far-right framing emerald oak
-      { x: 14, z: 36, species: 'emerald', scale: 1.22, rotY: 2.5 },
-      // Sacred Blossom shrine tree on the left hillside overlooking the river (clear of camera!)
-      { x: -33, z: 4, species: 'blossom', scale: 1.18, rotY: 0.9 },
-      // Warm Golden Autumn accents across the valley & eastern terrace
-      { x: -12, z: -8, species: 'autumn', scale: 1.22, rotY: 1.2 },
-      { x: 43, z: 14, species: 'autumn', scale: 1.18, rotY: 3.1 },
-      { x: -46, z: 4, species: 'emerald', scale: 1.24, rotY: 0.7 },
-      { x: -36, z: -18, species: 'pine', scale: 1.28, rotY: 2.0 },
-      { x: -24, z: -28, species: 'pine', scale: 1.38, rotY: 0.3 },
-      { x: 48, z: -10, species: 'pine', scale: 1.34, rotY: 1.5 },
-      { x: 38, z: 28, species: 'emerald', scale: 1.15, rotY: 2.9 },
-      { x: 4, z: -16, species: 'emerald', scale: 1.12, rotY: 0.2 },
-      { x: -2, z: -30, species: 'autumn', scale: 1.20, rotY: 2.1 },
-      { x: 54, z: 6, species: 'emerald', scale: 1.15, rotY: 1.1 },
-      { x: 48, z: -26, species: 'pine', scale: 1.28, rotY: 0.8 },
-      { x: -50, z: 30, species: 'emerald', scale: 1.20, rotY: 2.4 },
+      // Iconic grand gnarled Mondstadt oak framing the left of the Rune Archway (casts dappled shadows onto foreground!)
+      { x: -37.5, z: 24.5, species: 'emerald', scale: 1.48, rotY: 0.45 },
+      // Midground sunlit emerald oak resting on the gentle valley shoulder (just right of the archway in concept art!)
+      { x: -6.5, z: 18.0, species: 'emerald', scale: 1.05, rotY: 1.9 },
+      // Right foreground framing emerald oak overlooking the river bend
+      { x: 18.5, z: 36.5, species: 'emerald', scale: 1.28, rotY: 2.6 },
+      // Sacred Blossom shrine tree on the scenic left ridge above the river valley
+      { x: -35.0, z: 2.0, species: 'blossom', scale: 1.22, rotY: 0.9 },
+      // Golden Autumn Maple accents dotting the distant valley banks & eastern cliff terrace
+      { x: -16.0, z: -12.0, species: 'autumn', scale: 1.24, rotY: 1.2 },
+      { x: 48.0, z: 16.0, species: 'autumn', scale: 1.18, rotY: 3.1 },
+      { x: -48.0, z: 8.0, species: 'emerald', scale: 1.26, rotY: 0.7 },
+      // Alpine conifer pines framing the mountain foothills & high eastern cliff skyline
+      { x: -34.0, z: -24.0, species: 'pine', scale: 1.32, rotY: 2.0 },
+      { x: -20.0, z: -34.0, species: 'pine', scale: 1.42, rotY: 0.3 },
+      { x: 52.0, z: -10.0, species: 'pine', scale: 1.36, rotY: 1.5 },
+      { x: 46.0, z: -30.0, species: 'pine', scale: 1.32, rotY: 0.8 },
+      { x: 40.0, z: 30.0, species: 'emerald', scale: 1.16, rotY: 2.9 },
+      { x: -2.0, z: -28.0, species: 'emerald', scale: 1.14, rotY: 0.2 },
+      { x: 6.0, z: -42.0, species: 'autumn', scale: 1.22, rotY: 2.1 },
+      { x: 58.0, z: 6.0, species: 'emerald', scale: 1.18, rotY: 1.1 },
+      { x: -52.0, z: 32.0, species: 'emerald', scale: 1.22, rotY: 2.4 },
     ];
 
     for (const t of heroTrees) {
       this.spawnTree(t.x, t.z, t.species, t.scale, t.rotY);
     }
 
-    // Scatter additional natural grove trees across the highlands & valley banks
+    // Natural background & valley grove scatter while keeping the hero Vista corridor crystal clear!
     const rng = mulberry32(7331);
     let added = 0;
     let tries = 0;
-    while (added < 38 && tries < 600) {
+    while (added < 34 && tries < 700) {
       tries++;
-      const wx = (rng() - 0.5) * 155;
-      const wz = (rng() - 0.45) * 145;
+      const wx = (rng() - 0.5) * 165;
+      const wz = (rng() - 0.45) * 155;
       const y = this.terrain.getHeightAt(wx, wz);
-      if (y < WATER_LEVEL + 1.2 || y > 23.0) continue;
+      if (y < WATER_LEVEL + 1.1 || y > 22.0) continue;
 
       const normal = this.terrain.getNormalAt(wx, wz);
       if (normal.y < 0.82) continue;
 
-      // Keep clear of the immediate rune archway courtyard, camera sightline, & cobblestone road
-      if (Math.hypot(wx - -22, wz - 26) < 13.0) continue;
-      if (Math.hypot(wx - -32, wz - 38) < 12.0) continue;
-      if (this.terrain.getPathWeightAt(wx, wz) > 0.28) continue;
+      // Preserve clean sightlines around camera, Rune Archway, and the open valley corridor to the river/waterfalls
+      if (Math.hypot(wx - -22, wz - 26) < 13.5) continue;
+      if (Math.hypot(wx - -34, wz - 42) < 15.0) continue;
+      if (wx > -14 && wx < 34 && wz > -10 && wz < 26) continue;
+      if (this.terrain.getPathWeightAt(wx, wz) > 0.25) continue;
 
-      // Avoid crowding existing trees
-      if (this.trees.some((t) => Math.hypot(t.x - wx, t.z - wz) < 8.5)) continue;
+      if (this.trees.some((t) => Math.hypot(t.x - wx, t.z - wz) < 10.0)) continue;
 
       let species: TreeSpecies = 'emerald';
       const roll = rng();
       if (y > 12.5 && roll < 0.55) species = 'pine';
-      else if (roll < 0.64) species = 'emerald';
-      else if (roll < 0.82) species = 'autumn';
-      else if (roll < 0.93) species = 'pine';
+      else if (roll < 0.62) species = 'emerald';
+      else if (roll < 0.80) species = 'autumn';
+      else if (roll < 0.92) species = 'pine';
       else species = 'blossom';
 
-      this.spawnTree(wx, wz, species, 0.82 + rng() * 0.55, rng() * Math.PI * 2);
+      this.spawnTree(wx, wz, species, 0.85 + rng() * 0.55, rng() * Math.PI * 2);
       added++;
     }
   }
 
-  /** Build a stylized trunk + boughs and emit spherical-normal canopy foliage cards. */
+  /** Build an organic multi-level branching tree and emit spherical-normal canopy foliage cards. */
   public spawnTree(
     x: number,
     z: number,
@@ -337,135 +382,67 @@ export class StylizedTreeSystem {
 
     this.trees.push({ x, z, species, scale, rotY });
 
-    const rng = mulberry32(Math.floor(Math.abs(x * 73856093 ^ z * 19349663)) + this.trees.length * 17);
-    const treeRoot = new THREE.Group();
-    treeRoot.position.set(x, y - 0.35, z);
-    treeRoot.rotation.y = rotY;
+    const seed = Math.floor(Math.abs((x * 73856093) ^ (z * 19349663))) + this.trees.length * 19;
+    const rng = mulberry32(seed);
+    const { woodGeometry, canopyLobes } = buildOrganicTreeGeometry(species, scale, seed);
 
-    const isPine = species === 'pine';
-    const trunkH = (isPine ? 8.8 : 6.4) * scale;
-    const baseR = (isPine ? 0.38 : 0.54) * scale;
-    const topR = (isPine ? 0.10 : 0.22) * scale;
+    const treeMesh = new THREE.Mesh(woodGeometry, this.barkMaterial);
+    treeMesh.position.set(x, y - 0.18, z);
+    treeMesh.rotation.y = rotY;
+    treeMesh.castShadow = true;
+    treeMesh.receiveShadow = true;
+    this.trunkGroup.add(treeMesh);
+    treeMesh.updateMatrixWorld(true);
 
-    // Slightly curved tapered stylized trunk
-    const trunkGeo = new THREE.CylinderGeometry(topR, baseR, trunkH, 7, 5);
-    const pos = trunkGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < pos.count; i++) {
-      const vy = pos.getY(i) + trunkH * 0.5;
-      const t = vy / trunkH;
-      // Gentle S-curve + root flare at base
-      const flare = 1.0 + Math.pow(1.0 - t, 4.0) * 0.45;
-      const bendX = Math.sin(t * Math.PI) * 0.38 * scale * (isPine ? 0.25 : 1.0);
-      pos.setX(i, pos.getX(i) * flare + bendX);
-      pos.setZ(i, pos.getZ(i) * flare);
-      pos.setY(i, vy);
+    // Compute approximate overall crown center for macro spherical normal transfer
+    const overallCenter = new THREE.Vector3();
+    for (const lobe of canopyLobes) {
+      overallCenter.add(lobe.center);
     }
-    trunkGeo.computeVertexNormals();
-    const trunkMesh = new THREE.Mesh(trunkGeo, this.barkMaterial);
-    trunkMesh.castShadow = true;
-    treeRoot.add(trunkMesh);
-
-    // Build spreading primary boughs & canopy lobe definitions
-    const lobes: { center: THREE.Vector3; radius: number; cardCount: number }[] = [];
-
-    if (isPine) {
-      // Tiered conifer canopy cones (4 lush layered tiers)
-      const tiers = [
-        { y: 3.0, r: 2.9, cards: 14 },
-        { y: 4.9, r: 2.3, cards: 12 },
-        { y: 6.6, r: 1.65, cards: 9 },
-        { y: 8.2, r: 1.0, cards: 6 },
-      ];
-      for (const tier of tiers) {
-        lobes.push({
-          center: new THREE.Vector3(0, tier.y * scale, 0),
-          radius: tier.r * scale,
-          cardCount: tier.cards,
-        });
-      }
-    } else {
-      // Broadleaf / Autumn / Blossom: 4–5 spreading branches topped with puffy cloud-like lobes
-      const branchCount = 4 + Math.floor(rng() * 2);
-      // Central crown lobe
-      lobes.push({
-        center: new THREE.Vector3(0.2 * scale, trunkH * 1.12, 0),
-        radius: 2.75 * scale,
-        cardCount: 16,
-      });
-
-      for (let b = 0; b < branchCount; b++) {
-        const ang = (b / branchCount) * Math.PI * 2 + rng() * 0.45;
-        const bLen = (2.2 + rng() * 1.2) * scale;
-        const bStartH = trunkH * (0.56 + rng() * 0.25);
-        const tilt = 0.62 + rng() * 0.34;
-
-        const bGeo = new THREE.CylinderGeometry(topR * 0.48, topR * 0.95, bLen, 5, 1);
-        bGeo.translate(0, bLen * 0.5, 0);
-        const bMesh = new THREE.Mesh(bGeo, this.barkMaterial);
-        bMesh.position.set(0.18 * scale, bStartH, 0);
-        bMesh.rotation.z = Math.cos(ang) * tilt;
-        bMesh.rotation.x = Math.sin(ang) * tilt;
-        treeRoot.add(bMesh);
-
-        // Compute branch tip in local space to place a puffy foliage lobe
-        const dir = new THREE.Vector3(
-          -Math.sin(bMesh.rotation.z),
-          Math.cos(bMesh.rotation.z) * Math.cos(bMesh.rotation.x),
-          Math.sin(bMesh.rotation.x)
-        ).normalize();
-        const tip = bMesh.position.clone().addScaledVector(dir, bLen * 0.95);
-        tip.y += 0.55 * scale;
-
-        lobes.push({
-          center: tip,
-          radius: (1.95 + rng() * 0.75) * scale,
-          cardCount: 11,
-        });
-      }
+    if (canopyLobes.length > 0) {
+      overallCenter.divideScalar(canopyLobes.length);
     }
+    overallCenter.applyMatrix4(treeMesh.matrixWorld);
 
-    this.trunkGroup.add(treeRoot);
-    treeRoot.updateMatrixWorld(true);
-
-    // Emit canopy foliage cards for every lobe with SPHERICAL NORMAL TRANSFER!
     const [atlasCol, atlasRow] = SPECIES_ATLAS[species];
-    const overallCenter = new THREE.Vector3(x, y + trunkH * 0.85, z);
+    const isPine = species === 'pine';
 
-    for (const lobe of lobes) {
-      const worldLobeCenter = lobe.center.clone().applyMatrix4(treeRoot.matrixWorld);
+    for (const lobe of canopyLobes) {
+      const worldLobeCenter = lobe.center.clone().applyMatrix4(treeMesh.matrixWorld);
 
       for (let k = 0; k < lobe.cardCount; k++) {
         if (this.cardCount >= MAX_CANOPY_CARDS) break;
         const idx = this.cardCount++;
 
-        // Distribute cards across a slightly squashed sphere shell around the lobe
         const u = rng();
         const v = rng();
         const theta = u * Math.PI * 2;
         const phi = Math.acos(2 * v - 1);
-        const shellR = lobe.radius * (0.38 + 0.62 * Math.pow(rng(), 0.55));
+        const shell = 0.34 + 0.66 * Math.pow(rng(), 0.55);
 
-        const ox = Math.sin(phi) * Math.cos(theta) * shellR;
-        const oy = Math.cos(phi) * shellR * (isPine ? 0.52 : 0.76);
-        const oz = Math.sin(phi) * Math.sin(theta) * shellR;
+        const ox = Math.sin(phi) * Math.cos(theta) * lobe.radiusX * shell;
+        const oy = Math.cos(phi) * lobe.radiusY * shell;
+        const oz = Math.sin(phi) * Math.sin(theta) * lobe.radiusZ * shell;
 
         const wx = worldLobeCenter.x + ox;
         const wy = worldLobeCenter.y + oy;
         const wz = worldLobeCenter.z + oz;
 
-        // SPHERICAL NORMAL TRANSFER:
-        // Blend lobe radial normal + whole-canopy radial normal so the entire tree
-        // shades as a soft continuous cel-shaded anime cloud volume!
-        const lobeNorm = new THREE.Vector3(ox, oy * 1.25 + 0.35, oz).normalize();
+        // SPHERICAL NORMAL TRANSFER: blend lobe radial normal + whole-crown radial normal
+        const lobeNorm = new THREE.Vector3(
+          ox / Math.max(0.2, lobe.radiusX),
+          (oy / Math.max(0.2, lobe.radiusY)) * 1.2 + 0.35,
+          oz / Math.max(0.2, lobe.radiusZ)
+        ).normalize();
         const treeNorm = new THREE.Vector3(
           wx - overallCenter.x,
-          (wy - overallCenter.y) * 1.2 + 0.8,
+          (wy - overallCenter.y) * 1.15 + 1.0,
           wz - overallCenter.z
         ).normalize();
-        const finalNorm = lobeNorm.lerp(treeNorm, 0.52).normalize();
+        const finalNorm = lobeNorm.lerp(treeNorm, 0.50).normalize();
 
-        const heightBias = THREE.MathUtils.clamp((wy - (y + trunkH * 0.45)) / (trunkH * 0.95), 0, 1);
-        const cardSize = (isPine ? 2.6 : 2.95) * scale * (0.78 + rng() * 0.44);
+        const avgRad = (lobe.radiusX + lobe.radiusZ) * 0.5;
+        const cardSize = Math.max(1.55, avgRad * (isPine ? 1.08 : 1.15)) * (0.76 + rng() * 0.44);
 
         this.cardCenters[idx * 3 + 0] = wx;
         this.cardCenters[idx * 3 + 1] = wy;
@@ -479,9 +456,9 @@ export class StylizedTreeSystem {
         this.cardAtlasCell[idx * 2 + 1] = atlasRow;
 
         this.cardParams[idx * 4 + 0] = cardSize;
-        this.cardParams[idx * 4 + 1] = isPine ? (rng() - 0.5) * 0.35 : (rng() - 0.5) * Math.PI * 1.4;
+        this.cardParams[idx * 4 + 1] = isPine ? (rng() - 0.5) * 0.3 : (rng() - 0.5) * Math.PI * 1.5;
         this.cardParams[idx * 4 + 2] = rng();
-        this.cardParams[idx * 4 + 3] = heightBias;
+        this.cardParams[idx * 4 + 3] = lobe.sunWeight;
 
         this.dummy.position.set(wx, wy, wz);
         this.dummy.scale.set(1, 1, 1);
@@ -499,7 +476,9 @@ export class StylizedTreeSystem {
 
   public clearAndReload(trees: PlacedTree[]): void {
     while (this.trunkGroup.children.length > 0) {
-      this.trunkGroup.remove(this.trunkGroup.children[0]);
+      const child = this.trunkGroup.children[0] as THREE.Mesh;
+      child.geometry?.dispose();
+      this.trunkGroup.remove(child);
     }
     this.trees.length = 0;
     this.cardCount = 0;

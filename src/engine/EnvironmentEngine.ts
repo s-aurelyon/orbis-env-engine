@@ -1,11 +1,16 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Atmosphere, type SharedUniforms, type TimePresetId } from './Atmosphere';
+import type { SharedUniforms } from './shaders/types';
+import { createSharedUniforms } from './shaders/genshinLighting';
+import { createGenshinAssetMaterials } from './shaders/genshinMaterials';
+import { GenshinPostPipeline } from './shaders/PostProcessing';
+import { Atmosphere, type TimePresetId } from './Atmosphere';
 import { TerrainSystem } from './TerrainSystem';
 import { FoliageCardSystem } from './FoliageCardSystem';
 import { StylizedTreeSystem, type PlacedTree, type TreeSpecies } from './StylizedTreeSystem';
 import { StylizedWater } from './StylizedWater';
-import { RuinsAndProps } from './RuinsAndProps';
+import { StratifiedCliffsAndRocks } from './assets/StratifiedCliffsAndRocks';
+import { SculptedArchwayAndRuins } from './assets/SculptedArchwayAndRuins';
 
 export type BrushTool =
   | 'orbit'
@@ -35,27 +40,37 @@ export interface WorldSaveData {
   windStrength: number;
   fogDensity: number;
   celSoftness: number;
+  bloomStrength?: number;
+  godRayStrength?: number;
   heights: number[];
   trees: PlacedTree[];
 }
 
+/**
+ * Curated cinematic camera presets reproducing our concept art composition
+ * and showcasing every sculpted landmark (Archway, Turquoise River & Waterfalls, Organic Canopies).
+ */
 const CAMERA_BOOKMARKS: Record<CameraBookmarkId, { pos: THREE.Vector3; target: THREE.Vector3 }> = {
-  // Iconic elevated framing matching our Sunlit Highlands & Rune Archway concept art!
+  // Hero Vista: mirrors concept_sunlit_highlands.jpg — left Emerald Oak + Ancient Rune Archway
+  // overlooking the sunlit meadow, winding Turquoise River, bridge, terraced waterfalls, and distant peaks!
   vista: {
-    pos: new THREE.Vector3(-34, 21.5, 42),
-    target: new THREE.Vector3(10, 8.0, -6),
+    pos: new THREE.Vector3(-34.5, 18.8, 41.5),
+    target: new THREE.Vector3(8.0, 9.2, -6.0),
   },
+  // Close-up architectural hero shot of the Ancient Wind-Temple Rune Archway & draping ivy vines
   archway: {
-    pos: new THREE.Vector3(-30.5, 14.5, 36.5),
-    target: new THREE.Vector3(-18, 13.0, 22),
+    pos: new THREE.Vector3(-29.5, 14.6, 35.5),
+    target: new THREE.Vector3(-18.5, 13.8, 22.0),
   },
+  // Midground river valley view framing the Arched Footbridge & 3 Stratified Cliff Waterfalls
   waterfall: {
-    pos: new THREE.Vector3(6, 13.5, 22),
-    target: new THREE.Vector3(38, 8.5, -2),
+    pos: new THREE.Vector3(2.0, 12.2, 23.0),
+    target: new THREE.Vector3(36.0, 8.8, -4.0),
   },
+  // Organic branching tree & spherical-normal canopy study (Gnarled Emerald Oak + Blossom shrine tree)
   canopy: {
-    pos: new THREE.Vector3(-22, 16.5, 18),
-    target: new THREE.Vector3(-33, 13.5, 4),
+    pos: new THREE.Vector3(-22.0, 16.0, 18.5),
+    target: new THREE.Vector3(-35.5, 13.8, 4.5),
   },
 };
 
@@ -66,12 +81,14 @@ export class EnvironmentEngine {
   public readonly controls: OrbitControls;
 
   public readonly shared: SharedUniforms;
+  public post!: GenshinPostPipeline;
   public atmosphere!: Atmosphere;
   public terrain!: TerrainSystem;
+  public cliffs!: StratifiedCliffsAndRocks;
+  public ruins!: SculptedArchwayAndRuins;
   public foliage!: FoliageCardSystem;
   public trees!: StylizedTreeSystem;
   public water!: StylizedWater;
-  public ruins!: RuinsAndProps;
 
   // Interactive Editor State
   public activeTool: BrushTool = 'orbit';
@@ -79,6 +96,7 @@ export class EnvironmentEngine {
   public brushStrength = 0.8;
   public activeTreeSpecies: TreeSpecies = 'emerald';
 
+  private readonly isSoftwareRenderer: boolean;
   private brushRing: THREE.Mesh;
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
@@ -103,16 +121,25 @@ export class EnvironmentEngine {
       powerPreference: 'high-performance',
       preserveDrawingBuffer: true,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const gl = this.renderer.getContext();
+    const debugExt = gl.getExtension('WEBGL_debug_renderer_info');
+    const rendererStr = debugExt
+      ? String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) ?? '')
+      : String(gl.getParameter(gl.RENDERER) ?? '');
+    this.isSoftwareRenderer = /swiftshader|llvmpipe|software|angle.*basic/i.test(rendererStr);
+
+    this.renderer.setPixelRatio(this.isSoftwareRenderer ? 1 : Math.min(window.devicePixelRatio, 1.75));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.02;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.3, 950);
+    this.camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.3, 980);
     this.camera.position.copy(CAMERA_BOOKMARKS.vista.pos);
 
     this.controls = new OrbitControls(this.camera, canvas);
@@ -121,19 +148,10 @@ export class EnvironmentEngine {
     this.controls.dampingFactor = 0.06;
     this.controls.maxPolarAngle = Math.PI * 0.49;
     this.controls.minDistance = 4;
-    this.controls.maxDistance = 175;
+    this.controls.maxDistance = 180;
     this.controls.update();
 
-    this.shared = {
-      uTime: { value: 0 },
-      uSunDir: { value: new THREE.Vector3(0.6, 0.45, 0.5).normalize() },
-      uSunColor: { value: new THREE.Color('#fff2c6') },
-      uShadowTint: { value: new THREE.Color('#3d6a8c') },
-      uFogColor: { value: new THREE.Color('#b8dfea') },
-      uFogDensity: { value: 0.0038 },
-      uWindStrength: { value: 1.0 },
-      uCelSoftness: { value: 0.14 },
-    };
+    this.shared = createSharedUniforms();
 
     // Sculpting/Painting cursor reticle ring on the terrain
     const ringGeo = new THREE.RingGeometry(0.92, 1.0, 48);
@@ -155,23 +173,96 @@ export class EnvironmentEngine {
     this.onStats = onStats;
     const loader = new THREE.TextureLoader();
 
-    const [canopyAtlas, meadowAtlas, cloudAtlas, barkTex, stoneTex] = await Promise.all([
+    const [
+      grassAlbedo,
+      cliffAlbedo,
+      cliffNormal,
+      cobbleAlbedo,
+      ruinStone,
+      barkTex,
+      canopyAtlas,
+      meadowAtlas,
+      cloudAtlas,
+    ] = await Promise.all([
+      loader.loadAsync('./assets/textures/painterly_grass_albedo.png'),
+      loader.loadAsync('./assets/textures/painterly_cliff_albedo.png'),
+      loader.loadAsync('./assets/textures/painterly_cliff_normal.png'),
+      loader.loadAsync('./assets/textures/painterly_cobble_albedo.png'),
+      loader.loadAsync('./assets/textures/painterly_ruin_stone.png'),
+      loader.loadAsync('./assets/textures/stylized_bark.png'),
       loader.loadAsync('./assets/textures/tree_canopy_cards_rgba.png'),
       loader.loadAsync('./assets/textures/meadow_foliage_cards_rgba.png'),
       loader.loadAsync('./assets/textures/sky_cloud_cards_rgba.png'),
-      loader.loadAsync('./assets/textures/stylized_bark.png'),
-      loader.loadAsync('./assets/textures/stylized_stone.png'),
     ]);
 
     this.atmosphere = new Atmosphere(this.scene, this.shared, cloudAtlas);
-    this.terrain = new TerrainSystem(this.scene, this.shared, stoneTex);
+    this.terrain = new TerrainSystem(this.scene, this.shared, {
+      grassAlbedo,
+      cliffAlbedo,
+      cliffNormal,
+      cobbleAlbedo,
+    });
+
+    const assetMats = createGenshinAssetMaterials(this.shared, {
+      grassAlbedo,
+      cliffAlbedo,
+      cliffNormal,
+      ruinStone,
+      bark: barkTex,
+      canopyAtlas,
+    });
+
+    this.cliffs = new StratifiedCliffsAndRocks(
+      this.scene,
+      this.terrain,
+      assetMats.cliffMaterial,
+      assetMats.grassCapMaterial
+    );
+
+    this.ruins = new SculptedArchwayAndRuins(
+      this.scene,
+      this.terrain,
+      assetMats.ruinStoneMaterial,
+      assetMats.runeEmissiveMaterial,
+      assetMats.ruinWoodMaterial,
+      assetMats.vineLeafMaterial
+    );
+
     this.water = new StylizedWater(this.scene, this.terrain, this.shared);
-    this.ruins = new RuinsAndProps(this.scene, this.terrain, this.shared, stoneTex, barkTex);
     this.trees = new StylizedTreeSystem(this.scene, this.terrain, this.shared, canopyAtlas, barkTex);
     this.foliage = new FoliageCardSystem(this.scene, this.terrain, this.shared, meadowAtlas);
 
+    // Calibrated Genshin Bloom + Radial Volumetric God-Rays + Anime Filmic Grading Pipeline
+    this.post = new GenshinPostPipeline(this.renderer, this.scene, this.camera, {
+      bloomStrength: this.atmosphere.settings.bloomStrength,
+      bloomRadius: 0.52,
+      bloomThreshold: 0.86,
+      godRayStrength: this.atmosphere.settings.godRayStrength,
+      sunColor: this.atmosphere.settings.sunColor,
+      msaaSamples: this.isSoftwareRenderer ? 0 : 2,
+    });
+
+    // Bake initial directional shadow map cleanly so frame 0 already has dappled shadows
+    this.renderer.shadowMap.needsUpdate = true;
+    this.renderer.compile(this.scene, this.camera);
+
+    // Expose read-only reference for camera/screenshot automation & debugging
+    (window as unknown as { __ORBIS_ENGINE__?: EnvironmentEngine }).__ORBIS_ENGINE__ = this;
+
     this.bindEvents();
     this.animate();
+  }
+
+  public requestShadowUpdate(): void {
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
+  public syncAtmosphereToPost(): void {
+    if (!this.post) return;
+    this.post.setBloomStrength(this.atmosphere.settings.bloomStrength);
+    this.post.setGodRayStrength(this.atmosphere.settings.godRayStrength);
+    this.post.setSunColor(this.atmosphere.settings.sunColor);
+    this.requestShadowUpdate();
   }
 
   public setTool(tool: BrushTool): void {
@@ -183,8 +274,15 @@ export class EnvironmentEngine {
     }
   }
 
-  public goToCamera(id: CameraBookmarkId): void {
+  public goToCamera(id: CameraBookmarkId, instant = false): void {
     const bm = CAMERA_BOOKMARKS[id];
+    if (instant) {
+      this.camLerpTarget = null;
+      this.camera.position.copy(bm.pos);
+      this.controls.target.copy(bm.target);
+      this.controls.update();
+      return;
+    }
     this.camLerpTarget = {
       pos: bm.pos.clone(),
       target: bm.target.clone(),
@@ -193,13 +291,15 @@ export class EnvironmentEngine {
 
   public exportWorldJSON(): string {
     const payload: WorldSaveData = {
-      version: 1,
+      version: 2,
       preset: this.atmosphere.settings.preset,
       sunElevation: this.atmosphere.settings.sunElevation,
       sunAzimuth: this.atmosphere.settings.sunAzimuth,
       windStrength: this.atmosphere.settings.windStrength,
       fogDensity: this.atmosphere.settings.fogDensity,
       celSoftness: this.atmosphere.settings.celSoftness,
+      bloomStrength: this.atmosphere.settings.bloomStrength,
+      godRayStrength: this.atmosphere.settings.godRayStrength,
       heights: this.terrain.serializeHeights(),
       trees: this.trees.trees,
     };
@@ -214,7 +314,10 @@ export class EnvironmentEngine {
     if (typeof data.windStrength === 'number') this.atmosphere.settings.windStrength = data.windStrength;
     if (typeof data.fogDensity === 'number') this.atmosphere.settings.fogDensity = data.fogDensity;
     if (typeof data.celSoftness === 'number') this.atmosphere.settings.celSoftness = data.celSoftness;
+    if (typeof data.bloomStrength === 'number') this.atmosphere.settings.bloomStrength = data.bloomStrength;
+    if (typeof data.godRayStrength === 'number') this.atmosphere.settings.godRayStrength = data.godRayStrength;
     this.atmosphere.applySettings();
+    this.syncAtmosphereToPost();
 
     if (Array.isArray(data.heights)) {
       this.terrain.deserializeHeights(data.heights);
@@ -230,6 +333,7 @@ export class EnvironmentEngine {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.post.setSize(window.innerWidth, window.innerHeight);
     });
 
     window.addEventListener('keydown', (e) => {
@@ -294,6 +398,7 @@ export class EnvironmentEngine {
       case 'smooth':
         this.terrain.sculpt(hit.x, hit.z, r, s, this.activeTool);
         this.foliage.syncHeightsInRadius(hit.x, hit.z, r);
+        this.requestShadowUpdate();
         break;
       case 'paint_path':
         this.terrain.paintSplat(hit.x, hit.z, r, s, 2);
@@ -314,6 +419,7 @@ export class EnvironmentEngine {
           this.lastTreeStampAt = now;
           const scale = 0.85 + Math.random() * 0.55;
           this.trees.spawnTree(hit.x, hit.z, this.activeTreeSpecies, scale);
+          this.requestShadowUpdate();
         }
         break;
       }
@@ -345,7 +451,7 @@ export class EnvironmentEngine {
   }
 
   private animate = (): void => {
-    requestAnimationFrame(this.animate);
+    const frameStart = performance.now();
     const dt = Math.min(this.clock.getDelta(), 0.05);
     this.shared.uTime.value += dt;
 
@@ -362,9 +468,17 @@ export class EnvironmentEngine {
 
     this.controls.update();
     this.atmosphere.update(dt, this.camera.position);
-    this.renderer.render(this.scene, this.camera);
 
-    // Update FPS & stats roughly twice a second
+    // Keep real directional shadow map & projected god-ray sun UV synchronized
+    this.atmosphere.syncShadowUniforms();
+    this.post.updateSunScreenPos(this.camera, this.shared.uSunDir.value);
+    this.post.render(dt);
+
+    // After the very first render allocates sunLight.shadow.map, immediately sync shadow uniforms
+    if (this.shared.uShadowEnabled.value < 0.5 && this.atmosphere.sunLight.shadow.map) {
+      this.atmosphere.syncShadowUniforms();
+    }
+
     this.frameCounter++;
     this.fpsAccum += dt;
     if (this.fpsAccum >= 0.5) {
@@ -377,6 +491,14 @@ export class EnvironmentEngine {
         canopyCards: this.trees.getCanopyCardCount(),
         trees: this.trees.trees.length,
       });
+    }
+
+    const elapsed = performance.now() - frameStart;
+    if (this.isSoftwareRenderer && elapsed > 35) {
+      // Yield cleanly to browser UI/compositor on software WebGL renderers
+      window.setTimeout(() => requestAnimationFrame(this.animate), 28);
+    } else {
+      requestAnimationFrame(this.animate);
     }
   };
 }

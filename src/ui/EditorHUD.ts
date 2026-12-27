@@ -124,18 +124,23 @@ export class EditorHUD {
         <div class="panel-heading">Lighting &amp; Cel Shading</div>
 
         <div class="slider-field">
-          <div class="slider-header"><span>Sun Elevation</span><span id="val-elev">26°</span></div>
-          <input type="range" id="sl-elev" min="6" max="75" step="1" value="26" />
+          <div class="slider-header"><span>Sun Elevation</span><span id="val-elev">24°</span></div>
+          <input type="range" id="sl-elev" min="6" max="75" step="1" value="24" />
         </div>
 
         <div class="slider-field">
-          <div class="slider-header"><span>Sun Azimuth</span><span id="val-azim">52°</span></div>
-          <input type="range" id="sl-azim" min="0" max="360" step="2" value="52" />
+          <div class="slider-header"><span>Sun Azimuth</span><span id="val-azim">332°</span></div>
+          <input type="range" id="sl-azim" min="0" max="360" step="2" value="332" />
         </div>
 
         <div class="slider-field">
           <div class="slider-header"><span>Cel Terminator Softness</span><span id="val-cel">0.14</span></div>
           <input type="range" id="sl-cel" min="0.02" max="0.35" step="0.01" value="0.14" />
+        </div>
+
+        <div class="slider-field">
+          <div class="slider-header"><span>Bloom &amp; God Rays</span><span id="val-godrays">0.26</span></div>
+          <input type="range" id="sl-godrays" min="0" max="0.6" step="0.02" value="0.26" />
         </div>
 
         <div class="divider"></div>
@@ -153,8 +158,8 @@ export class EditorHUD {
         </div>
 
         <div class="slider-field">
-          <div class="slider-header"><span>Aerial Perspective Mist</span><span id="val-fog">0.0038</span></div>
-          <input type="range" id="sl-fog" min="0.001" max="0.009" step="0.0002" value="0.0038" />
+          <div class="slider-header"><span>Aerial Perspective Mist</span><span id="val-fog">0.0036</span></div>
+          <input type="range" id="sl-fog" min="0.001" max="0.009" step="0.0002" value="0.0036" />
         </div>
       </aside>
 
@@ -207,6 +212,7 @@ export class EditorHUD {
     const slElev = this.root.querySelector<HTMLInputElement>('#sl-elev')!;
     const slAzim = this.root.querySelector<HTMLInputElement>('#sl-azim')!;
     const slCel = this.root.querySelector<HTMLInputElement>('#sl-cel')!;
+    const slGodRays = this.root.querySelector<HTMLInputElement>('#sl-godrays')!;
     const slWind = this.root.querySelector<HTMLInputElement>('#sl-wind')!;
     const slFog = this.root.querySelector<HTMLInputElement>('#sl-fog')!;
 
@@ -215,11 +221,13 @@ export class EditorHUD {
       slElev.value = String(s.sunElevation);
       slAzim.value = String(s.sunAzimuth);
       slCel.value = String(s.celSoftness);
+      slGodRays.value = String(s.godRayStrength);
       slWind.value = String(s.windStrength);
       slFog.value = String(s.fogDensity);
       this.root.querySelector('#val-elev')!.textContent = `${s.sunElevation}°`;
       this.root.querySelector('#val-azim')!.textContent = `${s.sunAzimuth}°`;
       this.root.querySelector('#val-cel')!.textContent = s.celSoftness.toFixed(2);
+      this.root.querySelector('#val-godrays')!.textContent = s.godRayStrength.toFixed(2);
       this.root.querySelector('#val-wind')!.textContent = `${s.windStrength.toFixed(2)}×`;
       this.root.querySelector('#val-fog')!.textContent = s.fogDensity.toFixed(4);
     };
@@ -229,8 +237,17 @@ export class EditorHUD {
         this.root.querySelectorAll('[data-preset]').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
         this.engine.atmosphere.setPreset(btn.dataset.preset as TimePresetId);
+        this.engine.syncAtmosphereToPost();
         syncAtmosphereUI();
       });
+    });
+
+    slGodRays.addEventListener('input', () => {
+      const v = parseFloat(slGodRays.value);
+      this.engine.atmosphere.settings.godRayStrength = v;
+      this.engine.atmosphere.settings.bloomStrength = Math.min(0.45, v * 0.9);
+      this.engine.syncAtmosphereToPost();
+      this.root.querySelector('#val-godrays')!.textContent = v.toFixed(2);
     });
 
     // Sliders
@@ -250,6 +267,7 @@ export class EditorHUD {
       const v = parseFloat(slElev.value);
       this.engine.atmosphere.settings.sunElevation = v;
       this.engine.atmosphere.applySettings();
+      this.engine.requestShadowUpdate();
       this.root.querySelector('#val-elev')!.textContent = `${v}°`;
     });
 
@@ -257,6 +275,7 @@ export class EditorHUD {
       const v = parseFloat(slAzim.value);
       this.engine.atmosphere.settings.sunAzimuth = v;
       this.engine.atmosphere.applySettings();
+      this.engine.requestShadowUpdate();
       this.root.querySelector('#val-azim')!.textContent = `${v}°`;
     });
 

@@ -1,22 +1,36 @@
 import * as THREE from 'three';
 import { clamp, fbm2D, lerp, ridgedFbm2D, smoothstep } from './noise';
-import type { SharedUniforms } from './Atmosphere';
+import type { SharedUniforms } from './shaders/types';
+import {
+  GENSHIN_FOG_FUNCS_GLSL,
+  GENSHIN_LIGHTING_FUNCS_GLSL,
+  GENSHIN_SHARED_UNIFORMS_GLSL,
+  createGenshinUniformRefs,
+} from './shaders/genshinLighting';
 
 export const WORLD_SIZE = 220;
-export const GRID_RES = 160; // 161 x 161 vertices
+export const GRID_RES = 192; // 193 x 193 vertices for crisp hills & riverbanks
 export const WATER_LEVEL = 0.0;
 
+export interface TerrainTextures {
+  grassAlbedo: THREE.Texture;
+  cliffAlbedo: THREE.Texture;
+  cliffNormal: THREE.Texture;
+  cobbleAlbedo: THREE.Texture;
+}
+
 /**
- * Editable stylized anime heightmap + 4-layer splatmap terrain system.
- * Features custom cel-shaded ramp lighting, cool sky-tinted shadows,
- * triplanar cliff rock shading, and height-aware aerial perspective fog.
+ * High-resolution editable Genshin Impact stylized terrain system.
+ * Combines hand-painted gouache grass, sunlit ridge meadows, ancient cobblestone trails,
+ * triplanar stratified cliff rock + normal mapping, real 9-tap soft directional cast shadows,
+ * cool blue-teal shadows + bounce GI, and 3-stop height-aware aerial perspective fog.
  */
 export class TerrainSystem {
   public readonly mesh: THREE.Mesh;
   public readonly geometry: THREE.PlaneGeometry;
   public readonly material: THREE.ShaderMaterial;
   public readonly heights: Float32Array;
-  public readonly splatData: Uint8Array; // RGBA: R=lush grass, G=sunlit meadow, B=path, A=cliff rock
+  public readonly splatData: Uint8Array; // RGBA: R=lush grass, G=sunlit meadow, B=cobble path, A=cliff rock
   public readonly splatTexture: THREE.DataTexture;
 
   private readonly vertsPerSide = GRID_RES + 1;
@@ -24,11 +38,17 @@ export class TerrainSystem {
   constructor(
     scene: THREE.Scene,
     shared: SharedUniforms,
-    stoneTexture: THREE.Texture
+    textures: TerrainTextures
   ) {
-    stoneTexture.wrapS = THREE.RepeatWrapping;
-    stoneTexture.wrapT = THREE.RepeatWrapping;
-    stoneTexture.colorSpace = THREE.SRGBColorSpace;
+    for (const tex of [textures.grassAlbedo, textures.cliffAlbedo, textures.cobbleAlbedo]) {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 8;
+    }
+    textures.cliffNormal.wrapS = THREE.RepeatWrapping;
+    textures.cliffNormal.wrapT = THREE.RepeatWrapping;
+    textures.cliffNormal.anisotropy = 8;
 
     this.heights = new Float32Array(this.vertsPerSide * this.vertsPerSide);
     this.splatData = new Uint8Array(this.vertsPerSide * this.vertsPerSide * 4);
@@ -52,15 +72,12 @@ export class TerrainSystem {
 
     this.material = new THREE.ShaderMaterial({
       uniforms: {
-        uTime: shared.uTime,
-        uSunDir: shared.uSunDir,
-        uSunColor: shared.uSunColor,
-        uShadowTint: shared.uShadowTint,
-        uFogColor: shared.uFogColor,
-        uFogDensity: shared.uFogDensity,
-        uCelSoftness: shared.uCelSoftness,
+        ...createGenshinUniformRefs(shared),
         uSplatMap: { value: this.splatTexture },
-        uStoneMap: { value: stoneTexture },
+        uGrassMap: { value: textures.grassAlbedo },
+        uCliffMap: { value: textures.cliffAlbedo },
+        uCliffNormal: { value: textures.cliffNormal },
+        uCobbleMap: { value: textures.cobbleAlbedo },
         uWorldSize: { value: WORLD_SIZE },
         uWaterLevel: { value: WATER_LEVEL },
       },
@@ -78,20 +95,21 @@ export class TerrainSystem {
         }
       `,
       fragmentShader: /* glsl */ `
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform vec3 uShadowTint;
-        uniform vec3 uFogColor;
-        uniform float uFogDensity;
-        uniform float uCelSoftness;
+        ${GENSHIN_SHARED_UNIFORMS_GLSL}
         uniform sampler2D uSplatMap;
-        uniform sampler2D uStoneMap;
+        uniform sampler2D uGrassMap;
+        uniform sampler2D uCliffMap;
+        uniform sampler2D uCliffNormal;
+        uniform sampler2D uCobbleMap;
         uniform float uWorldSize;
         uniform float uWaterLevel;
 
         varying vec3 vWorldPos;
         varying vec3 vWorldNormal;
         varying vec2 vUv;
+
+        ${GENSHIN_LIGHTING_FUNCS_GLSL}
+        ${GENSHIN_FOG_FUNCS_GLSL}
 
         float hash21(vec2 p) {
           p = fract(p * vec2(123.34, 456.21));
@@ -103,81 +121,89 @@ export class TerrainSystem {
           vec2 i = floor(p);
           vec2 f = fract(p);
           f = f * f * (3.0 - 2.0 * f);
-          float a = hash21(i);
-          float b = hash21(i + vec2(1.0, 0.0));
-          float c = hash21(i + vec2(0.0, 1.0));
-          float d = hash21(i + vec2(1.0, 1.0));
-          return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+          return mix(
+            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
         }
 
         void main() {
           vec3 N = normalize(vWorldNormal);
-          vec3 L = normalize(uSunDir);
           vec3 V = normalize(cameraPosition - vWorldPos);
 
-          // Sample editable splatmap (flip Y for DataTexture alignment with PlaneGeometry)
           vec2 splatUv = vec2(vUv.x, 1.0 - vUv.y);
           vec4 splat = texture2D(uSplatMap, splatUv);
 
-          // Stylized painterly macro-variation so hills never look tiled or flat
-          float macro = vnoise(vWorldPos.xz * 0.045);
-          float micro = vnoise(vWorldPos.xz * 0.28);
+          // Multi-scale painterly macro variation breaks up any repetition across huge meadows
+          float macro1 = vnoise(vWorldPos.xz * 0.038);
+          float macro2 = vnoise(vWorldPos.xz * 0.11 + vec2(17.3, -9.1));
+          float macro = macro1 * 0.68 + macro2 * 0.32;
 
-          // 1. Lush emerald meadow grass (matches sunlit_highlands concept)
-          vec3 emeraldGrass = mix(vec3(0.24, 0.56, 0.25), vec3(0.42, 0.72, 0.29), macro);
-          // 2. Warm sunlit lime-gold highland grass
-          vec3 sunlitGrass = mix(vec3(0.46, 0.73, 0.27), vec3(0.66, 0.82, 0.34), macro * 0.7 + micro * 0.3);
-          // 3. Warm earthy path / cobblestone trail
-          vec3 stoneSample = texture2D(uStoneMap, vWorldPos.xz * 0.09).rgb;
-          vec3 pathCol = mix(vec3(0.68, 0.60, 0.45), vec3(0.79, 0.73, 0.58), micro) * (0.85 + 0.25 * stoneSample.r);
-          // 4. Triplanar stylized pale-ivory/slate cliff rock
-          vec3 triX = texture2D(uStoneMap, vWorldPos.zy * 0.055).rgb;
-          vec3 triZ = texture2D(uStoneMap, vWorldPos.xy * 0.055).rgb;
-          vec3 triW = abs(N);
-          vec3 cliffTex = (triX * triW.x + triZ * triW.z) / max(0.001, triW.x + triW.z);
-          vec3 cliffCol = mix(vec3(0.48, 0.54, 0.57), vec3(0.74, 0.77, 0.74), cliffTex.r);
+          // 1. Hand-painted gouache meadow grass (dual-scale UV blend eliminates tiling!)
+          vec3 gNear = texture2D(uGrassMap, vWorldPos.xz * 0.095).rgb;
+          vec3 gFar  = texture2D(uGrassMap, vWorldPos.xz * 0.028 + vec2(0.37, 0.61)).rgb;
+          vec3 grassTex = mix(gNear, gFar, 0.42);
+          vec3 emeraldGrass = grassTex * mix(vec3(0.84, 0.98, 0.80), vec3(1.12, 1.10, 0.84), macro);
 
-          // Automatic slope-driven cliff reveal + sandy turquoise shoreline near water
-          float slopeRock = smoothstep(0.66, 0.85, 1.0 - N.y);
+          // 2. Warm sunlit chartreuse-gold highland meadow
+          vec3 sunlitGrass = grassTex * mix(vec3(1.08, 1.12, 0.78), vec3(1.26, 1.22, 0.86), macro);
+
+          // 3. Hand-hewn ancient cobblestone & warm sunlit dirt trail
+          vec3 cobbleTex = texture2D(uCobbleMap, vWorldPos.xz * 0.14).rgb;
+          vec3 pathCol = cobbleTex * mix(vec3(0.95, 0.92, 0.86), vec3(1.10, 1.05, 0.95), macro2);
+
+          // 4. Triplanar stratified cliff rock + tangent-normal perturbation for crisp chiseled ledges
+          vec3 triW = pow(abs(N), vec3(4.0));
+          triW /= max(0.001, triW.x + triW.y + triW.z);
+          vec2 uvX = vWorldPos.zy * 0.068;
+          vec2 uvY = vWorldPos.xz * 0.068;
+          vec2 uvZ = vWorldPos.xy * 0.068;
+
+          vec3 cliffTex = texture2D(uCliffMap, uvX).rgb * triW.x
+                        + texture2D(uCliffMap, uvY).rgb * triW.y
+                        + texture2D(uCliffMap, uvZ).rgb * triW.z;
+
+          vec3 cnX = texture2D(uCliffNormal, uvX).xyz * 2.0 - 1.0;
+          vec3 cnZ = texture2D(uCliffNormal, uvZ).xyz * 2.0 - 1.0;
+          vec3 worldCliffN = normalize(N + vec3(cnZ.x * triW.z, (cnX.y * triW.x + cnZ.y * triW.z) * 0.85, cnX.x * triW.x) * 0.58);
+
+          // Slope-driven automatic cliff exposure with crisp anime moss transition lip
+          float slopeRock = smoothstep(0.60, 0.80, 1.0 - N.y);
           float wSum = max(0.001, splat.r + splat.g + splat.b + splat.a);
           vec4 w = splat / wSum;
 
-          vec3 albedo = emeraldGrass * w.r + sunlitGrass * w.g + pathCol * w.b + cliffCol * w.a;
-          albedo = mix(albedo, cliffCol, clamp(slopeRock * 1.15, 0.0, 1.0));
+          vec3 albedo = emeraldGrass * w.r + sunlitGrass * w.g + pathCol * w.b + cliffTex * w.a;
+          float rockMask = clamp(max(slopeRock * 1.12, w.a), 0.0, 1.0);
+          albedo = mix(albedo, cliffTex * vec3(0.96, 0.98, 1.02), rockMask);
+          vec3 shadingN = normalize(mix(N, worldCliffN, rockMask));
 
-          // Sandy pebble bank right along the turquoise river edge
-          float shoreBand = 1.0 - smoothstep(uWaterLevel - 0.6, uWaterLevel + 1.35, vWorldPos.y);
-          vec3 bankCol = mix(vec3(0.55, 0.64, 0.54), vec3(0.74, 0.72, 0.58), micro);
-          albedo = mix(albedo, bankCol, shoreBand * 0.78);
+          // Warm pebble/sandy turquoise riverbanks right along the shoreline
+          float shoreBand = 1.0 - smoothstep(uWaterLevel - 0.5, uWaterLevel + 1.4, vWorldPos.y);
+          vec3 bankCol = mix(vec3(0.56, 0.66, 0.56), vec3(0.76, 0.72, 0.58), macro2);
+          albedo = mix(albedo, bankCol, shoreBand * 0.72);
 
-          // Subtle snow/mist brightening on distant high mountain peaks
-          float peakHighlight = smoothstep(26.0, 44.0, vWorldPos.y);
-          albedo = mix(albedo, vec3(0.64, 0.74, 0.79), peakHighlight * 0.55);
+          // Distant alpine snow-mist tint on tallest peaks (> 27m)
+          float peakTint = smoothstep(26.0, 44.0, vWorldPos.y) * smoothstep(0.45, 0.85, N.y);
+          albedo = mix(albedo, vec3(0.72, 0.81, 0.88), peakTint * 0.50);
 
-          // Stepped anime cel-shading ramp with soft painterly terminator
-          float ndl = dot(N, L);
-          float halfLambert = ndl * 0.5 + 0.5;
-          float band1 = smoothstep(0.44 - uCelSoftness, 0.44 + uCelSoftness, halfLambert);
-          float band2 = smoothstep(0.72 - uCelSoftness, 0.72 + uCelSoftness, halfLambert);
+          // Real 9-tap soft directional cast shadow from trees, cliffs, & ancient archway!
+          float shadowFactor = sampleGenshinShadow(vWorldPos, shadingN);
 
-          // Cool blue-teal shadow -> lush midtone -> warm golden sunlit top
-          vec3 shadowCol = albedo * mix(vec3(0.55), uShadowTint * 1.15, 0.68);
-          vec3 midCol = albedo * mix(vec3(0.95), uSunColor, 0.25);
-          vec3 litCol = albedo * mix(vec3(1.06), uSunColor * 1.16, 0.45);
+          // Subtle crevice AO along steep cliff bases and river cuts
+          float terrainAo = mix(0.84, 1.0, smoothstep(-2.5, 4.0, vWorldPos.y));
 
-          vec3 shaded = mix(shadowCol, midCol, band1);
-          shaded = mix(shaded, litCol, band2 * 0.55);
+          vec3 lit = applyGenshinLighting(
+            albedo,
+            shadingN,
+            V,
+            shadowFactor,
+            terrainAo,
+            rockMask * 0.14,
+            0.22 + rockMask * 0.12
+          );
 
-          // Soft Fresnel rim along sunlit hill silhouettes
-          float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.4);
-          shaded += uSunColor * fresnel * band1 * 0.14;
-
-          // Height-aware aerial perspective fog (luminous blue-cyan distance mist)
-          float dist = length(cameraPosition - vWorldPos);
-          float heightAtten = exp(-max(0.0, vWorldPos.y + 4.0) * 0.018);
-          float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 1.55) * (0.72 + 0.45 * heightAtten));
-          vec3 finalCol = mix(shaded, uFogColor, clamp(fogFactor, 0.0, 0.92));
-
+          vec3 finalCol = applyGenshinFog(lit, vWorldPos, cameraPosition, uSunDir);
           gl_FragColor = vec4(finalCol, 1.0);
         }
       `,
@@ -185,21 +211,28 @@ export class TerrainSystem {
 
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.receiveShadow = true;
+    this.mesh.castShadow = true; // Steep hills & cliffs cast real shadows into the valley!
     this.mesh.name = 'OrbisTerrain';
     scene.add(this.mesh);
   }
 
-  /** River centerline X coordinate for a given world Z (winds gently through the valley). */
+  /** River centerline X coordinate for a given world Z (winds gracefully across the valley). */
   public static getRiverCenterX(z: number): number {
     return 18.0 + Math.sin(z * 0.036 + 0.5) * 14.0 + Math.cos(z * 0.017) * 6.0;
   }
 
   /** River half-width at a given world Z. */
   public static getRiverHalfWidth(z: number): number {
-    return 10.5 + Math.sin(z * 0.05) * 2.5 + smoothstep(-20, 65, z) * 4.5;
+    return 11.2 + Math.sin(z * 0.05) * 2.4 + smoothstep(-20, 65, z) * 4.5;
   }
 
-  /** Sculpt the initial Genshin / DragonSword highlands vista matching our concept art. */
+  /**
+   * Sculpt the Sunlit Highlands & Turquoise Valley matching `concept_sunlit_highlands.jpg`:
+   * - Elevated Southwest foreground ridge (`-22, 26`) holding the Ancient Rune Archway
+   * - Clear descending sunlit meadow slope opening directly onto the winding Turquoise River!
+   * - Dramatic Eastern Terraced Waterfall Cliffs (`x ≈ 38..68`)
+   * - Layered jagged alpine mountain silhouettes across the North/Northeast horizon
+   */
   private generateInitialLandscape(): void {
     const pos = this.geometry.attributes.position as THREE.BufferAttribute;
 
@@ -212,61 +245,65 @@ export class TerrainSystem {
         const wx = (ix / GRID_RES - 0.5) * WORLD_SIZE;
         const idx = iz * this.vertsPerSide + ix;
 
-        // Rolling emerald highland base
-        const rolling = (fbm2D((wx + 120) * 0.013, (wz + 120) * 0.013, 5) - 0.35) * 16.0;
-        const microHills = (fbm2D((wx - 40) * 0.04, (wz + 60) * 0.04, 3) - 0.5) * 3.0;
-        let h = 4.6 + rolling + microHills;
+        // Gentle rolling emerald highland base
+        const rolling = (fbm2D((wx + 120) * 0.012, (wz + 120) * 0.012, 5) - 0.42) * 13.5;
+        const microHills = (fbm2D((wx - 40) * 0.042, (wz + 60) * 0.042, 3) - 0.5) * 2.4;
+        let h = 3.8 + rolling + microHills;
 
-        // Foreground Sunlit Ridge (Southwest plateau where the Ancient Rune Archway sits)
+        // Foreground Sunlit Ridge (Southwest overlook where the Ancient Rune Archway stands)
         const archDist = Math.hypot(wx - -22, wz - 26);
-        const ridgeLift = (1.0 - smoothstep(10, 44, archDist)) * 6.8;
+        const ridgeLift = (1.0 - smoothstep(10, 42, archDist)) * 8.2;
         h += ridgeLift;
-        // Gently level the immediate archway terrace so ruins sit naturally
-        const archFlat = 1.0 - smoothstep(5.5, 13.5, archDist);
-        h = lerp(h, 10.2, archFlat * 0.85);
+        // Gently terraced flat plateau directly around the archway ruins
+        const archFlat = 1.0 - smoothstep(5.5, 13.0, archDist);
+        h = lerp(h, 11.2, archFlat * 0.88);
 
-        // Eastern Terraced Waterfall Cliffs (concept art right-hand cliffs!)
-        const eastCliff = smoothstep(32, 54, wx) * (1.0 - smoothstep(60, 105, Math.abs(wz + 6)));
+        // Open sightline amphitheater sloping smoothly from the archway ridge down to the turquoise river
+        const vistaBowl = Math.exp(-(((wx - -2) ** 2) / 520 + ((wz - 12) ** 2) / 480));
+        h = lerp(h, 2.4, vistaBowl * 0.65);
+
+        // Eastern Terraced Waterfall Cliffs (concept art right-hand terraced rock ledges!)
+        const eastCliff = smoothstep(32, 52, wx) * (1.0 - smoothstep(58, 102, Math.abs(wz + 6)));
         const cliffTerrace = Math.floor(eastCliff * 3.0) / 3.0;
-        const cliffBlend = lerp(eastCliff, cliffTerrace, 0.35);
-        h += cliffBlend * 18.5;
+        const cliffBlend = lerp(eastCliff, cliffTerrace, 0.42);
+        h += cliffBlend * 19.5;
 
-        // Distant Jagged Blue Mountain Range in the North / Northeast backdrop
-        const northDist = smoothstep(-28, -96, wz);
-        const ridgePeaks = ridgedFbm2D((wx + 30) * 0.022, (wz - 20) * 0.022, 4);
-        const heroPeak = Math.exp(-((wx - 20) ** 2 / 900 + (wz + 82) ** 2 / 750)) * 34.0;
-        const sidePeak = Math.exp(-((wx + 55) ** 2 / 1400 + (wz + 80) ** 2 / 900)) * 24.0;
-        h += northDist * (14.0 + ridgePeaks * 24.0) + heroPeak + sidePeak;
+        // Multi-layer Jagged Alpine Mountain Range across the North / Northeast horizon
+        const northDist = smoothstep(-26, -98, wz);
+        const ridgePeaks = ridgedFbm2D((wx + 30) * 0.023, (wz - 20) * 0.023, 5);
+        // Iconic central-right jagged hero peak (mirrors concept art's soaring azure peak!)
+        const heroPeak = Math.exp(-(((wx - 24) ** 2) / 760 + ((wz + 84) ** 2) / 680)) * 41.0;
+        const twinPeak = Math.exp(-(((wx - 5) ** 2) / 620 + ((wz + 76) ** 2) / 560)) * 27.0;
+        const westRange = Math.exp(-(((wx + 52) ** 2) / 1400 + ((wz + 80) ** 2) / 860)) * 26.0;
+        h += northDist * (13.0 + ridgePeaks * 24.0) + heroPeak + twinPeak + westRange;
 
-        // Carve the winding Turquoise River Valley
+        // Carve the winding Turquoise River Gorge
         const distToRiver = Math.abs(wx - riverX);
-        const riverCarve = 1.0 - smoothstep(riverW * 0.55, riverW * 1.95, distToRiver);
-        h = lerp(h, -3.4, riverCarve);
+        const riverCarve = 1.0 - smoothstep(riverW * 0.52, riverW * 1.85, distToRiver);
+        h = lerp(h, -3.6, riverCarve);
 
         this.heights[idx] = h;
         pos.setY(idx, h);
 
         // Compute initial 4-channel splatmap weights
-        let r = 0.65; // lush emerald grass
-        let g = 0.35; // warm sunlit meadow grass
+        let r = 0.60; // lush emerald grass
+        let g = 0.40; // warm sunlit meadow grass
         let b = 0.0;  // cobblestone / dirt path
         let a = 0.0;  // cliff rock
 
-        // Sunlit warm-lime patches on upper ridges
-        const sunMeadow = smoothstep(5.0, 11.0, h) * fbm2D(wx * 0.03 + 9, wz * 0.03 + 9, 3);
-        g = clamp(0.2 + sunMeadow * 0.85, 0, 1);
-        r = clamp(1.0 - g * 0.75, 0.1, 1);
+        const sunMeadow = smoothstep(4.0, 12.0, h) * fbm2D(wx * 0.032 + 9, wz * 0.032 + 9, 3);
+        g = clamp(0.24 + sunMeadow * 0.85, 0, 1);
+        r = clamp(1.0 - g * 0.72, 0.12, 1);
 
-        // Cobblestone path passing through the Ancient Rune Archway down toward the valley bridge
-        const pathDist1 = this.distToSegment(wx, wz, -36, 38, -22, 26);
-        const pathDist2 = this.distToSegment(wx, wz, -22, 26, -6, 12);
-        const pathDist3 = this.distToSegment(wx, wz, -6, 12, 8, 4);
-        const minPath = Math.min(pathDist1, pathDist2, pathDist3);
-        b = 1.0 - smoothstep(1.9, 4.4, minPath);
+        // Cobblestone trail winding from foreground ridge through Rune Archway down to valley bridge
+        const p1 = this.distToSegment(wx, wz, -36, 38, -22, 26);
+        const p2 = this.distToSegment(wx, wz, -22, 26, -6, 14);
+        const p3 = this.distToSegment(wx, wz, -6, 14, 10, 4);
+        const minPath = Math.min(p1, p2, p3);
+        b = 1.0 - smoothstep(1.9, 4.2, minPath);
 
-        // High mountain rock bias
-        if (h > 20.0) {
-          a = smoothstep(20.0, 30.0, h);
+        if (h > 19.0) {
+          a = smoothstep(19.0, 29.0, h);
         }
 
         const total = r + g + b + a || 1;
@@ -311,7 +348,7 @@ export class TerrainSystem {
 
   /** Approximate surface normal at world (x, z). */
   public getNormalAt(wx: number, wz: number): THREE.Vector3 {
-    const e = 0.8;
+    const e = 0.75;
     const hL = this.getHeightAt(wx - e, wz);
     const hR = this.getHeightAt(wx + e, wz);
     const hD = this.getHeightAt(wx, wz - e);
@@ -327,19 +364,19 @@ export class TerrainSystem {
     const r = this.splatData[idx] / 255;
     const g = this.splatData[idx + 1] / 255;
     const b = this.splatData[idx + 2] / 255;
-    const macro = fbm2D(wx * 0.045, wz * 0.045, 2);
+    const macro = fbm2D(wx * 0.038, wz * 0.038, 2);
 
     const cR = new THREE.Color().setRGB(
-      lerp(0.24, 0.42, macro),
-      lerp(0.56, 0.72, macro),
-      lerp(0.25, 0.29, macro)
+      lerp(0.28, 0.44, macro),
+      lerp(0.56, 0.70, macro),
+      lerp(0.24, 0.28, macro)
     );
     const cG = new THREE.Color().setRGB(
-      lerp(0.46, 0.66, macro),
-      lerp(0.73, 0.82, macro),
-      lerp(0.27, 0.34, macro)
+      lerp(0.48, 0.65, macro),
+      lerp(0.71, 0.80, macro),
+      lerp(0.26, 0.33, macro)
     );
-    const cB = new THREE.Color(0.72, 0.66, 0.50);
+    const cB = new THREE.Color(0.70, 0.65, 0.52);
 
     const sum = Math.max(0.01, r + g + b);
     return new THREE.Color(

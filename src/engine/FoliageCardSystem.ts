@@ -1,16 +1,23 @@
 import * as THREE from 'three';
 import { clamp, fbm2D, mulberry32 } from './noise';
-import type { SharedUniforms } from './Atmosphere';
+import type { SharedUniforms } from './shaders/types';
+import {
+  GENSHIN_FOG_FUNCS_GLSL,
+  GENSHIN_LIGHTING_FUNCS_GLSL,
+  GENSHIN_SHARED_UNIFORMS_GLSL,
+  createGenshinUniformRefs,
+} from './shaders/genshinLighting';
 import { TerrainSystem, WATER_LEVEL, WORLD_SIZE } from './TerrainSystem';
 
 export type MeadowPaintCategory = 'grass' | 'wildflowers' | 'mana';
 
-const MAX_INSTANCES = 26000;
+const MAX_INSTANCES = 28000;
 
 /**
- * GPU-Instanced Meadow Foliage Card System.
- * Renders 15,000–26,000 crossed-quad alpha cards from `meadow_foliage_cards_rgba.png` (3x3 atlas)
- * with terrain-matched root color blending, 2-layer world-space wind waves, and live brush painting.
+ * GPU-Instanced Genshin Meadow Foliage Card System.
+ * Renders up to 28,000 crossed-quad alpha cards from `meadow_foliage_cards_rgba.png` (3x3 atlas)
+ * with terrain-matched root color blending, real directional cast shadow reception,
+ * 2-layer sunlit wind-gust waves, purple lupine/wildflower foreground storytelling, and live brush painting.
  */
 export class FoliageCardSystem {
   public readonly mesh: THREE.InstancedMesh;
@@ -18,10 +25,10 @@ export class FoliageCardSystem {
   public activeCount = 0;
   public densityScale = 1.0;
 
-  private basePositions: Float32Array; // x, z pairs
-  private atlasCells: Float32Array;    // col, row in 3x3 atlas
-  private terrainColors: Float32Array; // r, g, b ground tint
-  private scaleRotPhase: Float32Array; // scaleX, scaleY, rotY, windPhase
+  private basePositions: Float32Array;
+  private atlasCells: Float32Array;
+  private terrainColors: Float32Array;
+  private scaleRotPhase: Float32Array;
   private totalPopulated = 0;
 
   private readonly dummy = new THREE.Object3D();
@@ -35,8 +42,8 @@ export class FoliageCardSystem {
     meadowAtlas.colorSpace = THREE.SRGBColorSpace;
     meadowAtlas.minFilter = THREE.LinearMipmapLinearFilter;
     meadowAtlas.magFilter = THREE.LinearFilter;
+    meadowAtlas.anisotropy = 4;
 
-    // Crossed two-plane tuft geometry (bottom anchored at y=0, height=1)
     const geo = this.createCrossedCardGeometry();
 
     this.basePositions = new Float32Array(MAX_INSTANCES * 2);
@@ -51,20 +58,13 @@ export class FoliageCardSystem {
     this.material = new THREE.ShaderMaterial({
       side: THREE.DoubleSide,
       uniforms: {
+        ...createGenshinUniformRefs(shared),
         uMap: { value: meadowAtlas },
-        uTime: shared.uTime,
-        uSunDir: shared.uSunDir,
-        uSunColor: shared.uSunColor,
-        uShadowTint: shared.uShadowTint,
-        uFogColor: shared.uFogColor,
-        uFogDensity: shared.uFogDensity,
-        uWindStrength: shared.uWindStrength,
-        uCelSoftness: shared.uCelSoftness,
       },
       vertexShader: /* glsl */ `
         attribute vec2 aAtlasCell;
         attribute vec3 aGroundCol;
-        attribute vec4 aPhase; // x: unused, y: unused, z: unused, w: wind phase
+        attribute vec4 aPhase;
 
         uniform float uTime;
         uniform float uWindStrength;
@@ -79,14 +79,12 @@ export class FoliageCardSystem {
         void main() {
           vBladeY = clamp(uv.y, 0.0, 1.0);
           vGroundCol = aGroundCol;
-          // Cell (col=2, row=2) is the glowing Mana-Rune Blossom card
           vIsMana = step(1.5, aAtlasCell.x) * step(1.5, aAtlasCell.y);
 
-          // Map quad UV into exact 3x3 atlas cell with slight inset to avoid mipmap bleed
+          // Exact 3x3 atlas mapping with mipmap safety inset
           float cellSize = 1.0 / 3.0;
           float pad = 0.008;
           vec2 localUv = mix(vec2(pad), vec2(1.0 - pad), uv);
-          // row 0 is top of image (v = 0.666..1.0), row 2 is bottom (v = 0.0..0.333)
           float uBase = aAtlasCell.x * cellSize;
           float vBase = (2.0 - aAtlasCell.y) * cellSize;
           vAtlasUv = vec2(uBase + localUv.x * cellSize, vBase + localUv.y * cellSize);
@@ -94,18 +92,17 @@ export class FoliageCardSystem {
           vec3 pos = position;
           vec4 worldOrigin = instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
 
-          // Two-layer anime meadow wind: sweeping macro gust wave + per-tuft tip flutter
-          float gust = sin(worldOrigin.x * 0.075 + worldOrigin.z * 0.045 - uTime * 1.9) * 0.5 + 0.5;
-          float gust2 = sin(worldOrigin.x * 0.03 - worldOrigin.z * 0.08 - uTime * 1.15) * 0.5 + 0.5;
+          // Rolling golden Genshin meadow wind waves + fine per-blade tip flutter
+          float gust = sin(worldOrigin.x * 0.072 + worldOrigin.z * 0.044 - uTime * 1.85) * 0.5 + 0.5;
+          float gust2 = sin(worldOrigin.x * 0.028 - worldOrigin.z * 0.078 - uTime * 1.1) * 0.5 + 0.5;
           vWindWave = gust * 0.65 + gust2 * 0.35;
 
-          float bend = (0.14 + vWindWave * 0.38) * uWindStrength * (vBladeY * vBladeY);
-          float flutter = sin(uTime * 3.6 + aPhase.w * 6.2831) * 0.06 * uWindStrength * vBladeY;
+          float bend = (0.14 + vWindWave * 0.40) * uWindStrength * (vBladeY * vBladeY);
+          float flutter = sin(uTime * 3.5 + aPhase.w * 6.2831) * 0.065 * uWindStrength * vBladeY;
 
           vec4 wp = instanceMatrix * vec4(pos, 1.0);
           wp.x += bend + flutter;
-          wp.z += (bend * 0.55) - flutter * 0.5;
-          // Slight natural vertical dip when wind bends tall blades over
+          wp.z += (bend * 0.55) - flutter * 0.45;
           wp.y -= abs(bend) * 0.14;
 
           vWorldPos = wp.xyz;
@@ -113,12 +110,8 @@ export class FoliageCardSystem {
         }
       `,
       fragmentShader: /* glsl */ `
+        ${GENSHIN_SHARED_UNIFORMS_GLSL}
         uniform sampler2D uMap;
-        uniform vec3 uSunDir;
-        uniform vec3 uSunColor;
-        uniform vec3 uShadowTint;
-        uniform vec3 uFogColor;
-        uniform float uFogDensity;
 
         varying vec2 vAtlasUv;
         varying float vBladeY;
@@ -127,38 +120,47 @@ export class FoliageCardSystem {
         varying float vWindWave;
         varying float vIsMana;
 
+        ${GENSHIN_LIGHTING_FUNCS_GLSL}
+        ${GENSHIN_FOG_FUNCS_GLSL}
+
         void main() {
           vec4 tex = texture2D(uMap, vAtlasUv);
-          if (tex.a < 0.38) discard;
+          if (tex.a < 0.36) discard;
 
-          // Blend lower 42% of foliage tuft smoothly into terrain color below it
+          // Blend lower 44% of grass tuft into underlying terrain color for zero hard seams
           float rootBlend = smoothstep(0.0, 0.44, vBladeY);
-          vec3 col = mix(vGroundCol * 0.94, tex.rgb, rootBlend);
+          vec3 albedo = mix(vGroundCol * 0.96, tex.rgb, rootBlend);
 
-          // Sunlit rolling wind-wave sheen (classic Genshin / BotW golden meadow shimmer)
-          vec3 L = normalize(uSunDir);
-          vec3 V = normalize(cameraPosition - vWorldPos);
-          float sunUp = clamp(L.y * 1.6, 0.25, 1.0);
-          float waveHighlight = smoothstep(0.52, 0.95, vWindWave) * vBladeY * 0.22;
-
-          // Subtle backlit translucency when looking toward the sun
-          float backLight = pow(max(dot(-V, L), 0.0), 3.0) * vBladeY * 0.32;
-
-          col *= mix(uShadowTint * 1.15, uSunColor * 1.08, 0.38 + 0.62 * sunUp);
-          col += uSunColor * (waveHighlight + backLight);
-
-          // Soft emissive cyan bloom on Mana-Rune Blossom petals
-          if (vIsMana > 0.5 && vBladeY > 0.45) {
-            float lum = dot(tex.rgb, vec3(0.2, 0.5, 0.8));
-            col += vec3(0.25, 0.88, 1.0) * smoothstep(0.55, 0.95, lum) * 0.65;
+          // Fast 1-tap directional shadow map lookup on grass blades (cuts 9x fragment cost on 21k cards)
+          float shadowFactor = 1.0;
+          if (uShadowEnabled > 0.5) {
+            vec4 sc = uShadowMatrix * vec4(vWorldPos + vec3(0.0, 0.25, 0.0), 1.0);
+            vec3 sp = sc.xyz / max(sc.w, 0.0001);
+            if (sp.x > 0.01 && sp.x < 0.99 && sp.y > 0.01 && sp.y < 0.99 && sp.z > 0.0 && sp.z < 1.0) {
+              shadowFactor = genshinShadowCompare(sp.xy, sp.z - 0.0012);
+            }
           }
 
-          // Match terrain height-aware aerial perspective fog
-          float dist = length(cameraPosition - vWorldPos);
-          float heightAtten = exp(-max(0.0, vWorldPos.y + 4.0) * 0.018);
-          float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 1.55) * (0.72 + 0.45 * heightAtten));
-          col = mix(col, uFogColor, clamp(fogFactor, 0.0, 0.92));
+          vec3 L = normalize(uSunDir);
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          // Upward-biased normal gives soft lush meadow illumination without harsh card creases
+          vec3 softN = normalize(vec3(0.0, 1.0, 0.0) + L * 0.25);
 
+          float ao = mix(0.76, 1.0, smoothstep(0.0, 0.55, vBladeY));
+          vec3 col = applyGenshinLighting(albedo, softN, V, shadowFactor, ao, 0.0, 0.18 * vBladeY);
+
+          // Sweeping sunlit wind-wave sheen & translucent backlit meadow glow (only where lit by sun!)
+          float waveHighlight = smoothstep(0.52, 0.96, vWindWave) * vBladeY * 0.22 * shadowFactor;
+          float backLight = pow(max(dot(-V, L), 0.0), 2.8) * vBladeY * 0.30 * shadowFactor;
+          col += uSunColor * (waveHighlight + backLight);
+
+          // Soft emissive cyan bloom on Mana-Rune Blossom petals (feeds subtle UnrealBloom!)
+          if (vIsMana > 0.5 && vBladeY > 0.45) {
+            float lum = dot(tex.rgb, vec3(0.2, 0.5, 0.8));
+            col += vec3(0.25, 0.92, 1.05) * smoothstep(0.50, 0.92, lum) * 0.85;
+          }
+
+          col = applyGenshinFog(col, vWorldPos, cameraPosition, uSunDir);
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -173,7 +175,6 @@ export class FoliageCardSystem {
   }
 
   private createCrossedCardGeometry(): THREE.BufferGeometry {
-    // 2 crossed quads (at 0° and 65°) anchored at bottom y=0, height=1, width=1.15
     const w = 0.58;
     const h = 1.0;
     const angles = [0, Math.PI * 0.36, -Math.PI * 0.32];
@@ -186,7 +187,6 @@ export class FoliageCardSystem {
       const sa = Math.sin(ang);
       const baseV = planeIdx * 4;
 
-      // 4 corners: BL, BR, TL, TR
       positions.push(
         -w * ca, 0, -w * sa,
          w * ca, 0,  w * sa,
@@ -207,59 +207,100 @@ export class FoliageCardSystem {
 
   private populateInitialMeadow(): void {
     const rng = mulberry32(9001);
-    const target = 18500;
-    let attempts = 0;
 
-    while (this.totalPopulated < target && attempts < target * 4) {
-      attempts++;
-      // Concentrate richly in foreground/midground highlands (-85..75)
-      const wx = (rng() - 0.52) * (WORLD_SIZE * 0.78);
-      const wz = (rng() - 0.44) * (WORLD_SIZE * 0.78);
-
+    // 1. Curated lush foreground floral meadow border framing the Vista & Rune Archway
+    // (Purple lupines, golden buttercups, feathery grass, and lush shrubs like concept_sunlit_highlands.jpg!)
+    let fgAdded = 0;
+    let fgTries = 0;
+    while (fgAdded < 3200 && fgTries < 9000) {
+      fgTries++;
+      const wx = -44 + rng() * 52;
+      const wz = 14 + rng() * 34;
       const y = this.terrain.getHeightAt(wx, wz);
-      if (y < WATER_LEVEL + 0.55 || y > 21.0) continue;
+      if (y < WATER_LEVEL + 0.6 || y > 20.0) continue;
+      if (this.terrain.getNormalAt(wx, wz).y < 0.78) continue;
+      if (this.terrain.getPathWeightAt(wx, wz) > 0.36 && rng() < 0.85) continue;
 
-      const normal = this.terrain.getNormalAt(wx, wz);
-      if (normal.y < 0.78) continue; // Keep off steep vertical cliffs
-
-      const pathW = this.terrain.getPathWeightAt(wx, wz);
-      if (pathW > 0.35 && rng() < 0.88) continue; // Keep stone paths mostly clear
-
-      // Natural clumping via noise
-      const clump = fbm2D(wx * 0.06 + 3.1, wz * 0.06 - 2.4, 3);
-      if (clump < 0.25 && rng() < 0.65) continue;
-
-      // Choose card cell from our 3x3 meadow atlas:
-      // Row 0: Grass tufts (0,0), (1,0), (2,0)
-      // Row 1: Fern (0,1), Clover (1,1), Shrub (2,1)
-      // Row 2: Sky wildflowers (0,2), Golden buttercups (1,2), Mana-rune blossoms (2,2)
+      const roll = rng();
       let col = 0;
       let row = 0;
       let scale = 0.85 + rng() * 0.75;
 
-      const archDist = Math.hypot(wx - -22, wz - 26);
-      const roll = rng();
-      if (archDist < 22 && roll < 0.14) {
-        // Glowing Mana-Rune Blossoms & wildflowers around the ancient archway ruins!
-        col = rng() < 0.45 ? 2 : rng() < 0.5 ? 0 : 1;
-        row = 2;
-        scale = 0.95 + rng() * 0.65;
-      } else if (roll < 0.70) {
+      if (roll < 0.56) {
         col = Math.floor(rng() * 3);
         row = 0;
-        scale = 0.8 + rng() * 0.85;
-      } else if (roll < 0.82) {
-        col = rng() < 0.55 ? 0 : 1; // Fern or clover
+        scale = 0.88 + rng() * 0.82;
+      } else if (roll < 0.72) {
+        col = 0; // Purple Lupines & White Daisies (signature foreground detail in concept art!)
+        row = 2;
+        scale = 0.95 + rng() * 0.65;
+      } else if (roll < 0.84) {
+        col = 1; // Golden Buttercups
+        row = 2;
+        scale = 0.88 + rng() * 0.6;
+      } else if (roll < 0.91) {
+        col = rng() < 0.55 ? 0 : 1; // Ferns & Clover
         row = 1;
-        scale = 0.9 + rng() * 0.7;
-      } else if (roll < 0.87) {
-        col = 2; // Lush mini shrub card
+        scale = 0.95 + rng() * 0.7;
+      } else if (roll < 0.96) {
+        col = 2; // Painterly Miniature Bush Clump
         row = 1;
         scale = 1.35 + rng() * 1.1;
       } else {
-        col = rng() < 0.52 ? 0 : 1; // Sky blue or golden wildflowers
+        col = 2; // Glowing Cyan Mana-Rune Blossoms near the ruins
         row = 2;
-        scale = 0.9 + rng() * 0.65;
+        scale = 1.05 + rng() * 0.55;
+      }
+
+      this.addInstance(wx, wz, col, row, scale, rng() * Math.PI * 2, rng());
+      fgAdded++;
+    }
+
+    // 2. Expansive rolling valley & highland meadow scatter
+    const target = 21500;
+    let attempts = 0;
+    while (this.totalPopulated < target && attempts < target * 4) {
+      attempts++;
+      const wx = (rng() - 0.5) * (WORLD_SIZE * 0.82);
+      const wz = (rng() - 0.44) * (WORLD_SIZE * 0.82);
+
+      const y = this.terrain.getHeightAt(wx, wz);
+      if (y < WATER_LEVEL + 0.55 || y > 22.0) continue;
+
+      const normal = this.terrain.getNormalAt(wx, wz);
+      if (normal.y < 0.78) continue;
+
+      const pathW = this.terrain.getPathWeightAt(wx, wz);
+      if (pathW > 0.34 && rng() < 0.90) continue;
+
+      const clump = fbm2D(wx * 0.055 + 3.1, wz * 0.055 - 2.4, 3);
+      if (clump < 0.24 && rng() < 0.62) continue;
+
+      let col = 0;
+      let row = 0;
+      let scale = 0.85 + rng() * 0.8;
+
+      const roll = rng();
+      if (roll < 0.72) {
+        col = Math.floor(rng() * 3);
+        row = 0;
+        scale = 0.82 + rng() * 0.88;
+      } else if (roll < 0.83) {
+        col = rng() < 0.55 ? 0 : 1;
+        row = 1;
+        scale = 0.9 + rng() * 0.72;
+      } else if (roll < 0.88) {
+        col = 2; // Bush card
+        row = 1;
+        scale = 1.3 + rng() * 1.15;
+      } else if (roll < 0.97) {
+        col = rng() < 0.52 ? 0 : 1; // Lupines/Daisies & Buttercups
+        row = 2;
+        scale = 0.92 + rng() * 0.65;
+      } else {
+        col = 2; // Rare glowing mana blossom
+        row = 2;
+        scale = 1.0 + rng() * 0.55;
       }
 
       this.addInstance(wx, wz, col, row, scale, rng() * Math.PI * 2, rng());
@@ -302,9 +343,8 @@ export class FoliageCardSystem {
     this.mesh.setMatrixAt(i, this.dummy.matrix);
   }
 
-  /** Interactive foliage brush: scatter new grass, wildflowers, or glowing mana-herbs. */
   public paintFoliage(wx: number, wz: number, radius: number, category: MeadowPaintCategory): void {
-    const count = category === 'grass' ? 42 : 24;
+    const count = category === 'grass' ? 46 : 26;
     for (let k = 0; k < count; k++) {
       if (this.totalPopulated >= MAX_INSTANCES) break;
       const a = Math.random() * Math.PI * 2;
@@ -330,7 +370,7 @@ export class FoliageCardSystem {
           scale = 0.95 + Math.random() * 0.65;
         }
       } else if (category === 'wildflowers') {
-        col = Math.random() < 0.5 ? 0 : 1;
+        col = Math.random() < 0.52 ? 0 : 1;
         row = 2;
         scale = 1.0 + Math.random() * 0.7;
       } else {
@@ -344,7 +384,6 @@ export class FoliageCardSystem {
     this.flushBuffers();
   }
 
-  /** Re-snap foliage instances in an edited region when terrain is sculpted. */
   public syncHeightsInRadius(wx: number, wz: number, radius: number): void {
     const rSq = (radius + 2.0) ** 2;
     let changed = false;
